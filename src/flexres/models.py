@@ -140,6 +140,7 @@ class AnalysisSettings(FlexresModel):
 
 
 class ComparisonTarget(FlexresModel):
+    uniprot_accessions: list[str] = Field(default_factory=list)
     pdb_id: str
     chain_id: str
     entity_id: str | None = None

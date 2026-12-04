@@ -29,6 +29,15 @@ def residue_label_number(residue: object) -> int | None:
     return int(label_seq) if label_seq is not None else None
 
 
+def author_position_map(chain, positions: dict[int, int], accession: str) -> dict:
+    """Use the original polymer labels to map exact author numbers and insertion codes."""
+    return {
+        residue_number_and_icode(residue): (accession, positions[residue.label_seq])
+        for residue in chain
+        if is_amino_acid(residue) and residue.label_seq in positions
+    }
+
+
 def parse_chain_observation(
     path: Path,
     pdb_id: str,
@@ -46,15 +55,10 @@ def parse_chain_observation(
         raise StructureParseError(f"chain {chain_id} in {pdb_id} is not a protein chain")
     residues: dict[int, ResidueObservation] = {}
     for residue in chain:
-        if not is_amino_acid(residue):
+        if not is_amino_acid(residue) or residue.entity_type in (gemmi.EntityType.NonPolymer, gemmi.EntityType.Water):
             continue
         pdb_resno, icode = residue_number_and_icode(residue)
-        label_resno = residue_label_number(residue)
-        mapping = (
-            residue_map.get((pdb_resno, icode))
-            or residue_map.get((pdb_resno, ""))
-            or (residue_map.get((label_resno, "")) if label_resno is not None else None)
-        )
+        mapping = residue_map.get((pdb_resno, icode))
         if mapping is None:
             continue
         mapped_accession, uniprot_resno = mapping

@@ -38,6 +38,10 @@ def compare_residues(
         if comp is None:
             skipped.append(_skip(reference, comparison, uniprot_resno, "residue_not_present_in_comparison", ref_resno=ref.key.residue_number))
             continue
+        if ref.key.residue_name != comp.key.residue_name:
+            skipped.append(_skip(reference, comparison, uniprot_resno, "comparison_sequence_mismatch_mutation",
+                                 missing_comp=[comp.key.residue_name], ref_resno=ref.key.residue_number))
+            continue
         missing_ref = missing_backbone_atoms(ref.atoms)
         missing_comp = missing_backbone_atoms(comp.atoms)
         if ref.atoms.ca is None or comp.atoms.ca is None:

@@ -40,3 +40,20 @@ def test_canonical_mismatches_treats_mse_as_methionine() -> None:
         residues={1: obs(1, "MSE")},
     )
     assert canonical_mismatches(chain, "M") == []
+
+
+def test_anchored_alignment_handles_substitution_and_truncation():
+    from flexres.mapping.sequence import complete_position_map
+
+    assert complete_position_map("ACVFG", "MMACDFGPP", {1: 3, 5: 7}) == {
+        1: 3, 2: 4, 3: 5, 4: 6, 5: 7}
+    assert complete_position_map("HHHACDFG", "MMACDFGPP", {}) == {
+        4: 3, 5: 4, 6: 5, 7: 6, 8: 7}
+
+
+def test_ambiguous_placements_and_conflicts_are_excluded():
+    from flexres.mapping.sequence import complete_position_map
+
+    assert complete_position_map("ACDF", "ACDFGGACDF", {}) == {}
+    assert complete_position_map("MACDFK", "MACDFGGACDFK", {1: 1, 6: 12}) == {1: 1, 6: 12}
+    assert complete_position_map("AVVQ", "AVQ", {1: 1, 2: 2, 3: 2, 4: 3}) == {1: 1, 4: 3}

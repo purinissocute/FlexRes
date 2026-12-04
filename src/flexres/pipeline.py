@@ -6,8 +6,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from flexres.analysis.alignment import align_chain_biopython, align_chain_kabsch, align_chain_pymol
-from flexres.analysis.comparisons import compare_pymol_aligned_residues, compare_residues
+from flexres.analysis.alignment import align_chain_biopython, align_chain_kabsch, align_chain_pymol, mapped_fit_residues
+from flexres.analysis.comparisons import compare_residues
 from flexres.analysis.pocket import detect_pocket_residues
 from flexres.analysis.summaries import summarize_residue_comparisons
 from flexres.api.predictions import AlphaFoldDB, Prediction, PredictionProvider
@@ -17,7 +17,7 @@ from flexres.api.uniprot import UniProtClient
 from flexres.cache.manager import CacheManager
 from flexres.exceptions import AlignmentError, FlexresError
 from flexres.mapping.reference import reference_uniprot, validate_reference_chain
-from flexres.mapping.sequence import canonical_mismatch_positions
+from flexres.mapping.sequence import canonical_mismatch_positions, complete_position_map, mapped_letters
 from flexres.models import AnalysisSettings, ComparisonTarget, SkippedComparison, SkippedResidue
 from flexres.output.csv_writer import write_csv
 from flexres.output.json_writer import write_json
@@ -30,7 +30,7 @@ from flexres.output.schemas import (
     flatten_skipped_comparison,
     flatten_skipped_residue,
 )
-from flexres.structures.parser import af2_chain_plddt, find_ligand_heavy_atoms, parse_chain_observation, polymer_sequences, read_structure
+from flexres.structures.parser import af2_chain_plddt, author_position_map, find_ligand_heavy_atoms, parse_chain_observation, polymer_sequences, read_structure
 
 LOGGER = logging.getLogger("flexres")
 
@@ -50,20 +50,24 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     ref_path = rcsb.download_mmcif(settings.pdb_id, force=settings.force_redownload)
     validate_reference_chain(ref_path, settings.pdb_id, settings.chain_id)
     ref_sequence = polymer_sequences(ref_path).get(settings.chain_id)
-    if not ref_sequence:
-        raise FlexresError("missing complete reference polymer sequence")
     uniprot_id = reference_uniprot(sifts, settings.pdb_id, settings.chain_id, force=settings.force_redownload)
-    ref_map = sifts.chain_residue_map(settings.pdb_id, settings.chain_id, force=settings.force_redownload)
+    canonical_sequence = uniprot.canonical_sequence(uniprot_id, force=settings.force_redownload)
+    ref_positions = complete_position_map(ref_sequence or "", canonical_sequence,
+        sifts.polymer_position_map(settings.pdb_id, settings.chain_id, uniprot_id, force=settings.force_redownload))
+    ref_map = author_position_map(read_structure(ref_path)[0][settings.chain_id], ref_positions, uniprot_id)
     reference = parse_chain_observation(ref_path, settings.pdb_id, settings.chain_id, uniprot_id, ref_map)
-    canonical_sequence = uniprot.canonical_sequence(uniprot_id, force=settings.force_redownload) if settings.exclude_mutations else None
+    ref_letters = mapped_letters(ref_sequence, ref_positions, reference)
     reference_mismatches: list[tuple[int, str]] = []
-    if canonical_sequence is not None:
-        reference_mismatches = canonical_mismatch_positions(reference, canonical_sequence)
+    if settings.exclude_mutations:
+        reference_mismatches = canonical_mismatch_positions(reference, canonical_sequence, limit=len(canonical_sequence))
         if reference_mismatches:
             LOGGER.warning(
                 "Reference chain differs from canonical UniProt sequence at mapped residue(s): %s",
                 ", ".join(label for _, label in reference_mismatches),
             )
+
+    if not reference.residues:
+        raise FlexresError("reference has no reliably mapped protein coordinates")
 
     if settings.all_residues:
         pocket_distances: dict[int, float] = {}
@@ -104,12 +108,13 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     ]
     alignments = []
 
+    sequence_reports = []
     eligible_entries = set()
 
     def collect_experimental(batch: list[ComparisonTarget]) -> None:
         with ThreadPoolExecutor(max_workers=max(1, settings.max_workers)) as executor:
             futures = {
-                executor.submit(_analyse_target, settings, cache.root, target, reference, uniprot_id, canonical_sequence, residue_numbers, pocket_distances, ref_sequence): target
+                executor.submit(_analyse_target, settings, cache.root, target, reference, uniprot_id, canonical_sequence, residue_numbers, pocket_distances, ref_sequence, ref_letters): target
                 for target in batch
             }
             for future in as_completed(futures):
@@ -127,6 +132,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
                         )
                     )
                     continue
+                sequence_reports.extend(result.get("sequence_reports", []))
                 if result.get("eligible") and target.pdb_id != settings.pdb_id:
                     eligible_entries.add(target.pdb_id)
                 comparisons.extend(result["comparisons"])
@@ -136,7 +142,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
 
     collect_experimental(targets)
     if (settings.alphafold_fallback and len(eligible_entries) <= settings.alphafold_threshold
-            and len(ref_sequence) >= 25):
+            and ref_sequence and len(ref_sequence) >= 25):
         # Search hits are hints only. Apply the same mmCIF and SIFTS checks.
         known = {(target.pdb_id, target.chain_id) for target in targets}
         try:
@@ -153,7 +159,6 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     if fallback_active:
         provider: PredictionProvider = AlphaFoldDB(cache)
         try:
-            protein = canonical_sequence or uniprot.canonical_sequence(uniprot_id, force=settings.force_redownload)
             predictions = provider.discover(uniprot_id, settings.force_redownload)
             if not predictions:
                 skipped_comparisons.append(SkippedComparison(pdb_id=uniprot_id, stage="prediction", reason="no_prediction"))
@@ -161,7 +166,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
             predictions = []
             skipped_comparisons.append(SkippedComparison(pdb_id=uniprot_id, stage="prediction", reason="retrieval_failed", details=str(exc)))
         for prediction in predictions:
-            if not prediction.covers_protein(protein) or protein != ref_sequence:
+            if not prediction.covers_protein(canonical_sequence):
                 skipped_comparisons.append(SkippedComparison(pdb_id=prediction.identifier, stage="sequence", reason="prediction_range_or_sequence_mismatch", details=f"{prediction.start}-{prediction.end}"))
                 continue
             try:
@@ -173,7 +178,8 @@ def run_analysis(settings: AnalysisSettings) -> dict:
                     target = ComparisonTarget(pdb_id=prediction.identifier, chain_id=chain)
                     result = _analyse_target(settings, cache.root, target, reference, uniprot_id,
                                              canonical_sequence, residue_numbers, pocket_distances,
-                                             ref_sequence, path, prediction)
+                                             ref_sequence, ref_letters, path, prediction)
+                    sequence_reports.extend(result.get("sequence_reports", []))
                     comparisons.extend(result["comparisons"])
                     alignments.extend(result["alignments"])
                     skipped_comparisons.extend(result["skipped_comparisons"])
@@ -191,7 +197,12 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     skipped_comparison_rows = sorted([flatten_skipped_comparison(row) for row in skipped_comparisons], key=lambda r: (r["pdb_id"], r.get("model") or 0, r.get("chain") or "", r["reason"]))
     skipped_residue_rows = sorted([flatten_skipped_residue(row) for row in skipped_residues], key=lambda r: (r.get("comparison_pdb_id") or "", r.get("comparison_model") or 0, r.get("comparison_chain") or "", r.get("uniprot_residue_number") or -1, r["reason"]))
 
+    sequence_reports.sort(key=lambda r: (r["pdb_id"], r["chain"], r["model"]))
     if "csv" in settings.output_formats:
+        write_csv(settings.output_dir / "sequence_reports.csv", sequence_reports, [
+            "pdb_id", "chain", "model", "structure_source", "sequence_identity", "reference_sequence_coverage",
+            "comparison_sequence_coverage", "mutated_positions",
+        ])
         if settings.alphafold_fallback:
             write_csv(settings.output_dir / "predicted_residue_comparisons.csv", predicted_rows, RESIDUE_COMPARISON_COLUMNS)
         if settings.combined_ranking:
@@ -218,6 +229,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
         "settings": settings.model_dump(mode="json"),
         "retrieval_summary": {"targets": [t.model_dump() for t in targets]},
         "comparison_summary": counts,
+        "sequence_reports": sequence_reports,
         "alignments": alignments,
         "residue_comparisons": comparison_rows,
         "residue_summary": summary_rows,
@@ -240,10 +252,11 @@ def _analyse_target(
     target: ComparisonTarget,
     reference,
     uniprot_id: str,
-    canonical_sequence: str | None,
+    canonical_sequence: str,
     residue_numbers: set[int],
     pocket_distances: dict[int, float],
-    ref_sequence: str,
+    ref_sequence: str | None,
+    ref_letters: dict[int, str],
     path: Path | None = None,
     prediction: Prediction | None = None,
 ) -> dict:
@@ -257,48 +270,66 @@ def _analyse_target(
     try:
         path = path or rcsb.download_mmcif(target.pdb_id, force=settings.force_redownload)
         sequence = polymer_sequences(path).get(target.chain_id)
-        if sequence != ref_sequence:
-            skip = SkippedComparison(pdb_id=target.pdb_id, chain=target.chain_id, stage="sequence",
-                                     reason="sequence_mismatch" if sequence else "missing_polymer_sequence")
-            return {"comparisons": [], "skipped_residues": [], "skipped_comparisons": [skip], "alignments": []}
         structure = read_structure(path)
-        if not prediction:
-            mapping = sifts.chain_residue_map(target.pdb_id, target.chain_id, force=settings.force_redownload)
-            if not any(accession == uniprot_id for accession, _ in mapping.values()):
-                raise ValueError("chain lacks reference UniProt mapping")
+        if prediction:
+            if sequence != canonical_sequence:
+                raise ValueError("prediction sequence disagrees with its declared UniProt range")
+            positions = {i: i for i in range(1, len(sequence) + 1)}
+        else:
+            accessions = sifts.chain_uniprot_accessions(target.pdb_id, target.chain_id, force=settings.force_redownload)
+            accessions = accessions | set(target.uniprot_accessions)
+            if accessions != {uniprot_id}:
+                skip = SkippedComparison(pdb_id=target.pdb_id, chain=target.chain_id, stage="mapping",
+                                         reason="uniprot_accession_mismatch", details=", ".join(sorted(accessions)))
+                return {"comparisons": [], "skipped_residues": [], "skipped_comparisons": [skip], "alignments": []}
+            anchors = sifts.polymer_position_map(target.pdb_id, target.chain_id, uniprot_id, force=settings.force_redownload)
+            positions = complete_position_map(sequence or "", canonical_sequence, anchors)
     except Exception as exc:  # noqa: BLE001
         return {"comparisons": [], "skipped_residues": [], "skipped_comparisons": [SkippedComparison(pdb_id=target.pdb_id, chain=target.chain_id, stage="download_parse", reason="parse_failed", details=str(exc))], "alignments": []}
+    reports = []
+    eligible = False
     for model_id in range(1, (len(structure) if prediction else 1) + 1):
         if target.pdb_id.upper() == settings.pdb_id.upper() and target.chain_id == settings.chain_id and model_id == 1:
             continue
         try:
+            chain = structure[model_id - 1].find_chain(target.chain_id)
+            if not chain:
+                continue
+            mapping = author_position_map(chain, positions, uniprot_id)
             confidence = {}
             if prediction:
-                mapping = {}
                 model = structure[model_id - 1]
                 model_number = model.num if hasattr(model, "num") else int(model.name)
                 plddt = af2_chain_plddt(path, target.chain_id, model_number) if prediction.source == "alphafold2" else {}
-                chain = model.find_chain(target.chain_id)
-                if not chain:
-                    continue
-                for residue in chain:
-                    position = residue.label_seq
-                    if position is None or not 1 <= position <= len(sequence):
-                        continue
-                    uniprot_position = prediction.start + position - 1
-                    key = (residue.seqid.num, residue.seqid.icode.strip())
-                    mapping[key] = (uniprot_id, uniprot_position)
-                    confidence[key] = plddt.get(position)
+                confidence = {key: plddt.get(position) for key, (_, position) in mapping.items()}
             comp = parse_chain_observation(path, target.pdb_id, target.chain_id, uniprot_id, mapping, model_id=model_id)
-            mutated_residues: dict[int, str] = {}
-            if canonical_sequence is not None:
-                mutated_residues = dict(canonical_mismatch_positions(comp, canonical_sequence, limit=10_000))
+            letters = mapped_letters(sequence, positions, comp)
+            shared = ref_letters.keys() & letters.keys()
+            differences = {i: f"{ref_letters[i]}{i}{letters[i]}" for i in sorted(shared)
+                           if ref_letters[i] != letters[i]}
+            report = {
+                "pdb_id": target.pdb_id, "chain": target.chain_id,
+                "sequence_identity": (len(shared) - len(differences)) / len(shared) if shared else None,
+                "reference_sequence_coverage": len(shared) / len(ref_sequence) if ref_sequence else None,
+                "comparison_sequence_coverage": len(shared) / len(sequence) if sequence else None,
+                "mutated_positions": list(differences.values()),
+                "structure_source": prediction.source if prediction else "experimental",
+            }
+            report["model"] = model_id
+            reports.append(report)
+            if not shared or not comp.residues:
+                raise ValueError("no reliably mapped protein residues in common")
+            eligible = True
+            mutated_residues = differences.copy()
+            if settings.exclude_mutations:
+                mutated_residues.update(canonical_mismatch_positions(comp, canonical_sequence, limit=len(canonical_sequence)))
             metadata = {
                 "model_id": model_id,
                 "polymer_entity_id": target.entity_id,
                 "author_chain_id": target.author_chain_id,
-                "sequence_identity": target.sequence_identity,
-                "comparison_sequence_coverage": target.sequence_coverage,
+                "sequence_identity": report["sequence_identity"],
+                "reference_sequence_coverage": report["reference_sequence_coverage"],
+                "comparison_sequence_coverage": report["comparison_sequence_coverage"],
                 "experimental_method": target.experimental_method,
                 "resolution_angstrom": target.resolution_angstrom,
                 "release_date": target.release_date,
@@ -312,6 +343,7 @@ def _analyse_target(
                     target.chain_id,
                     lambda aligned_path: parse_chain_observation(aligned_path, target.pdb_id, target.chain_id, uniprot_id, mapping, model_id=1),
                     settings.pymol_executable, comparison_model=model_id,
+                    fit_residues=mapped_fit_residues(reference, comp),
                 )
                 aligned = aligned.model_copy(update=metadata)
             elif settings.alignment_backend == "biopython":
@@ -333,13 +365,11 @@ def _analyse_target(
                     )
                 )
                 continue
-            if settings.alignment_backend in {"pymol", "biopython"}:
-                rows, skips = compare_pymol_aligned_residues(reference, aligned, alignment, residue_numbers, pocket_distances)
-            else:
-                rows, skips = compare_residues(reference, aligned, alignment, residue_numbers, pocket_distances, mutated_residues)
+            rows, skips = compare_residues(reference, aligned, alignment, residue_numbers, pocket_distances, mutated_residues)
             provenance = {
                 "structure_source": prediction.source if prediction else "experimental",
-                "sequence_identical": True, "sequence_length": len(sequence),
+                "sequence_identical": sequence == ref_sequence if sequence and ref_sequence else None,
+                "sequence_length": len(sequence) if sequence else None,
                 "prediction_provider": prediction.provider if prediction else None,
                 "prediction_model_identifier": prediction.identifier if prediction else None,
             }
@@ -354,7 +384,7 @@ def _analyse_target(
             skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, model=model_id, chain=target.chain_id, stage="alignment", reason="alignment_failed", details=str(exc)))
         except Exception as exc:  # noqa: BLE001
             skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, model=model_id, chain=target.chain_id, stage="comparison", reason="unsupported_structure", details=str(exc)))
-    return {"eligible": True, "comparisons": comparisons, "skipped_residues": skipped_residues, "skipped_comparisons": skipped_comparisons, "alignments": alignments}
+    return {"sequence_reports": reports, "eligible": eligible, "comparisons": comparisons, "skipped_residues": skipped_residues, "skipped_comparisons": skipped_comparisons, "alignments": alignments}
 
 
 def _dedupe_targets(targets: list[ComparisonTarget]) -> list[ComparisonTarget]:

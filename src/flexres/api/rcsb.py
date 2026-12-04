@@ -70,12 +70,12 @@ class RCSBClient:
         return self._get(f"{RCSB_DATA_API}/polymer_entity/{pdb_id}/{entity_id}").json()
 
     def search_sequence(self, sequence: str, force: bool = False) -> list[ComparisonTarget]:
-        path = self.cache.searches / f"mmseqs_{sha256(sequence.encode()).hexdigest()}.json"
+        path = self.cache.searches / f"mmseqs_90_{sha256(sequence.encode()).hexdigest()}.json"
         if force or not self.cache.is_valid_file(path):
             query = {
                 "query": {"type": "terminal", "service": "sequence", "parameters": {
                     "sequence_type": "protein", "value": sequence,
-                    "identity_cutoff": 1.0, "evalue_cutoff": 1,
+                    "identity_cutoff": 0.9, "evalue_cutoff": 1,
                 }},
                 "return_type": "polymer_entity",
                 "request_options": {"return_all_hits": True, "results_content_type": ["experimental"]},
@@ -116,12 +116,16 @@ class RCSBClient:
             pdb_id, entity_id = identifier.split("_", 1)
             meta = self.polymer_entity_metadata(pdb_id, entity_id)
             identifiers = meta.get("rcsb_polymer_entity_container_identifiers", {})
+            accessions = sorted({ref["database_accession"]
+                                 for ref in identifiers.get("reference_sequence_identifiers") or []
+                                 if ref.get("database_name") == "UniProt" and ref.get("database_accession")})
             for chain_id in identifiers.get("auth_asym_ids") or identifiers.get("asym_ids", []):
                 targets.append(
                     ComparisonTarget(
                         pdb_id=pdb_id.upper(),
                         chain_id=chain_id,
                         entity_id=entity_id,
+                        uniprot_accessions=accessions,
                         author_chain_id=chain_id,
                     )
                 )

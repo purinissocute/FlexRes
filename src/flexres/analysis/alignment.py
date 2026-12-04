@@ -41,6 +41,8 @@ def common_ca_arrays(reference: ChainObservation, comparison: ChainObservation) 
     comp_coords: list[list[float]] = []
     used: list[int] = []
     for uniprot_resno in common:
+        if _one_letter(reference.residues[uniprot_resno]) != _one_letter(comparison.residues[uniprot_resno]):
+            continue
         ref_ca = reference.residues[uniprot_resno].atoms.ca
         comp_ca = comparison.residues[uniprot_resno].atoms.ca
         if ref_ca is None or comp_ca is None:
@@ -86,14 +88,8 @@ def align_chain_biopython(
     except ImportError as exc:
         raise AlignmentError("Biopython is required for --alignment-backend biopython") from exc
 
-    candidate_pairs = _author_residue_pairs(reference, comparison)
+    candidate_pairs = _mapped_residue_pairs(reference, comparison)
     fit_pairs = _fit_pairs(candidate_pairs)
-    if len(fit_pairs) < 3:
-        candidate_pairs = _mapped_residue_pairs(reference, comparison)
-        fit_pairs = _fit_pairs(candidate_pairs)
-    if len(fit_pairs) < 3:
-        candidate_pairs = _sequence_same_residue_pairs(reference, comparison)
-        fit_pairs = _fit_pairs(candidate_pairs)
     if not fit_pairs:
         raise AlignmentError("no same-residue C-alpha atoms after sequence alignment")
 
@@ -142,21 +138,6 @@ def align_chain_biopython(
     return aligned, result
 
 
-def _chain_sequence(chain: ChainObservation) -> tuple[list[ResidueObservation], str]:
-    residues = sorted(chain.residues.values(), key=lambda residue: (residue.key.residue_number, residue.key.insertion_code))
-    return residues, "".join(_one_letter(residue) for residue in residues)
-
-
-def _author_residue_pairs(reference: ChainObservation, comparison: ChainObservation) -> list[tuple[ResidueObservation, ResidueObservation]]:
-    comp_by_author = {(_author_key(residue)): residue for residue in comparison.residues.values()}
-    pairs = []
-    for ref in sorted(reference.residues.values(), key=lambda residue: (residue.key.residue_number, residue.key.insertion_code)):
-        comp = comp_by_author.get(_author_key(ref))
-        if comp is not None:
-            pairs.append((ref, comp))
-    return pairs
-
-
 def _mapped_residue_pairs(reference: ChainObservation, comparison: ChainObservation) -> list[tuple[ResidueObservation, ResidueObservation]]:
     return [(reference.residues[resno], comparison.residues[resno]) for resno in sorted(set(reference.residues) & set(comparison.residues))]
 
@@ -167,36 +148,6 @@ def _fit_pairs(candidate_pairs: list[tuple[ResidueObservation, ResidueObservatio
         for ref, comp in candidate_pairs
         if _one_letter(ref) == _one_letter(comp) and _one_letter(ref) != "X" and ref.atoms.ca is not None and comp.atoms.ca is not None
     ]
-
-
-def _sequence_same_residue_pairs(reference: ChainObservation, comparison: ChainObservation) -> list[tuple[ResidueObservation, ResidueObservation]]:
-    try:
-        from Bio.Align import PairwiseAligner
-    except ImportError as exc:
-        raise AlignmentError("Biopython is required for sequence alignment") from exc
-    ref_residues, ref_sequence = _chain_sequence(reference)
-    comp_residues, comp_sequence = _chain_sequence(comparison)
-    aligner = PairwiseAligner()
-    aligner.mode = "global"
-    aligner.match_score = 2.0
-    aligner.mismatch_score = -1.0
-    aligner.open_gap_score = -10.0
-    aligner.extend_gap_score = -0.5
-    alignments = aligner.align(ref_sequence, comp_sequence)
-    if not alignments:
-        raise AlignmentError("no sequence alignment could be computed")
-    pairs = []
-    for ref_block, comp_block in zip(*alignments[0].aligned):
-        for ref_index, comp_index in zip(range(ref_block[0], ref_block[1]), range(comp_block[0], comp_block[1])):
-            ref = ref_residues[ref_index]
-            comp = comp_residues[comp_index]
-            if _one_letter(ref) == _one_letter(comp) and _one_letter(ref) != "X":
-                pairs.append((ref, comp))
-    return pairs
-
-
-def _author_key(residue: ResidueObservation) -> tuple[int, str]:
-    return residue.key.residue_number, residue.key.insertion_code
 
 
 def _one_letter(residue: ResidueObservation) -> str:
@@ -229,6 +180,16 @@ def _ca_distance_after_transform(ref: ResidueObservation, comp: ResidueObservati
     return float(np.linalg.norm(transformed - np.asarray(ref.atoms.ca, dtype=float)))
 
 
+def mapped_fit_residues(reference: ChainObservation, comparison: ChainObservation) -> tuple[list[str], list[str]]:
+    """Restrict PyMOL fitting to the reliably paired protein Cα atoms."""
+    pairs = _fit_pairs(_mapped_residue_pairs(reference, comparison))
+    if not pairs:
+        raise AlignmentError("no matching mapped C-alpha atoms")
+    def resi(residue):
+        return f"{residue.key.residue_number}{residue.key.insertion_code}"
+    return [resi(ref) for ref, _ in pairs], [resi(comp) for _, comp in pairs]
+
+
 def align_chain_pymol(
     reference_path: Path,
     comparison_path: Path,
@@ -237,6 +198,7 @@ def align_chain_pymol(
     parse_aligned_comparison,
     pymol_executable: str = "pymol",
     comparison_model: int = 1,
+    fit_residues: tuple[list[str], list[str]] | None = None,
 ) -> tuple[ChainObservation, AlignmentResult]:
     """Align comparison to reference with PyMOL cmd.align and parse transformed coordinates."""
     pymol_executable = _resolve_pymol_executable(pymol_executable)
@@ -253,7 +215,7 @@ def align_chain_pymol(
                 comparison_chain_id,
                 _path_for_pymol(aligned_path, pymol_executable),
                 _path_for_pymol(metrics_path, pymol_executable),
-                comparison_model,
+                comparison_model, fit_residues,
             ),
             encoding="utf-8",
         )
@@ -331,6 +293,7 @@ def _pymol_script(
     aligned_path: Path,
     metrics_path: Path,
     comparison_model: int = 1,
+    fit_residues: tuple[list[str], list[str]] | None = None,
 ) -> str:
     return f"""
 from __future__ import annotations
@@ -340,19 +303,29 @@ from pymol import cmd
 
 cmd.load({str(reference_path)!r}, "ref")
 cmd.load({str(comparison_path)!r}, "source_model")
-cmd.create("mobile", "source_model", {comparison_model}, 1)
+cmd.create("mobile", "source_model and polymer.protein", {comparison_model}, 1)
 cmd.delete("source_model")
+ref_fit = "ref and chain {reference_chain_id} and polymer.protein and name CA"
+mobile_fit = "mobile and chain {comparison_chain_id} and polymer.protein and name CA"
+fit_residues = {fit_residues!r}
+if fit_residues is not None:
+    for selection, obj, numbers in [(ref_fit, "ref", fit_residues[0]), (mobile_fit, "mobile", fit_residues[1])]:
+        indices = []
+        cmd.iterate(selection, "indices.append(index) if resi in allowed else None",
+                    space={{"indices": indices, "allowed": set(numbers)}})
+        cmd.select_list(obj + "_fit", obj, indices, mode="index")
+    ref_fit, mobile_fit = "ref_fit", "mobile_fit"
 result = cmd.align(
-    "mobile and chain {comparison_chain_id} and polymer and name CA",
-    "ref and chain {reference_chain_id} and polymer and name CA",
+    mobile_fit,
+    ref_fit,
     quiet=1,
     object="aln",
     reset=1,
 )
 ref_atoms = {{}}
 mobile_atoms = {{}}
-cmd.iterate("ref and chain {reference_chain_id} and polymer and name CA", "ref_atoms[index]=(chain, resi, resn)", space={{"ref_atoms": ref_atoms}})
-cmd.iterate("mobile and chain {comparison_chain_id} and polymer and name CA", "mobile_atoms[index]=(chain, resi, resn)", space={{"mobile_atoms": mobile_atoms}})
+cmd.iterate("ref and chain {reference_chain_id} and polymer.protein and name CA", "ref_atoms[index]=(chain, resi, resn)", space={{"ref_atoms": ref_atoms}})
+cmd.iterate("mobile and chain {comparison_chain_id} and polymer.protein and name CA", "mobile_atoms[index]=(chain, resi, resn)", space={{"mobile_atoms": mobile_atoms}})
 pairs = []
 for column in cmd.get_raw_alignment("aln"):
     if len(column) != 2:

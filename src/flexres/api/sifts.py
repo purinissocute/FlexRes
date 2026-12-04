@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+import gemmi
 import requests
 
 from flexres.cache.manager import CacheManager
@@ -34,6 +36,48 @@ class SIFTSClient:
         payload = self._get_json(f"{PDBe_API}/mappings/uniprot/{pdb_id}")
         self.cache.atomic_write_json(path, payload)
         return payload
+
+    def polymer_position_map(self, pdb_id: str, chain_id: str, accession: str, force: bool = False) -> dict[int, int]:
+        """Read residue-level SIFTS cross-references, including unresolved polymer positions."""
+        cache_path = self.cache.mappings / f"{pdb_id.lower()}_residues.json"
+        if force or not self.cache.is_valid_file(cache_path):
+            url = f"https://www.ebi.ac.uk/pdbe/entry-files/{pdb_id.lower()}_updated.cif"
+            try:
+                response = self.session.get(url, timeout=self.timeout)
+                if response.status_code == 404:
+                    records = {}
+                else:
+                    response.raise_for_status()
+                    records = _sifts_residues(gemmi.cif.read_string(response.content).sole_block())
+            except requests.RequestException as exc:
+                logging.getLogger("flexres").warning("Residue-level SIFTS unavailable for %s: %s", pdb_id, exc)
+                records = {}
+            else:
+                self.cache.atomic_write_json(cache_path, records)
+        else:
+            records = self.cache.read_json(cache_path)
+        chain = records.get(chain_id, {})
+        if chain:
+            if set(chain) != {accession}:
+                raise ValueError("ambiguous or mismatched residue-level SIFTS accession")
+            return {int(q): u for q, u in chain[accession].items()}
+        # Older entries may supply only segment mappings. Expand ungapped spans in
+        # polymer label space; author residue numbers need not be contiguous.
+        entry = self.mappings(pdb_id, force=force).get(pdb_id.lower(), {}).get("UniProt", {})
+        positions = {}
+        for segment in entry.get(accession, {}).get("mappings", []):
+            if (segment.get("chain_id") or segment.get("struct_asym_id")) != chain_id:
+                continue
+            start = segment["start"]["residue_number"]
+            end = segment["end"]["residue_number"]
+            first, last = segment["unp_start"], segment["unp_end"]
+            if end - start != last - first:
+                continue
+            for label in range(start, end + 1):
+                position = first + label - start
+                if positions.setdefault(label, position) != position:
+                    positions[label] = 0  # Mark disputed positions; never infer their mapping.
+        return positions
 
     def chain_residue_map(self, pdb_id: str, chain_id: str, force: bool = False) -> dict[tuple[int, str], tuple[str, int]]:
         payload = self.mappings(pdb_id, force=force)
@@ -74,3 +118,27 @@ def _author_or_label_start(start: dict[str, Any], end: dict[str, Any], label_sta
         label_length = abs(label_end - label_start)
         return int(author_end) - label_length if label_end >= label_start else int(author_end) + label_length
     return label_start
+
+def _sifts_residues(block) -> dict:
+    """Index PDBe cross-references by author chain, accession and polymer label."""
+    chains = {}
+    for label, author in block.find("_atom_site.", ["label_asym_id", "auth_asym_id"]):
+        chains[label] = gemmi.cif.as_string(author)
+    result = {}
+
+    def add(chain, accession, label, position):
+        if chain and accession not in {"?", "."} and label.isdigit() and position.isdigit():
+            positions = result.setdefault(chain, {}).setdefault(accession, {})
+            value = int(position)
+            if positions.setdefault(label, value) != value:
+                positions[label] = 0
+
+    for label, accession, q, u in block.find("_pdbx_sifts_xref_db.", [
+        "asym_id", "unp_acc", "seq_id", "unp_num",
+    ]):
+        add(chains.get(label), accession, q, u)
+    for author, accession, q, u in block.find("_atom_site.", [
+        "auth_asym_id", "pdbx_sifts_xref_db_acc", "label_seq_id", "pdbx_sifts_xref_db_num",
+    ]):
+        add(gemmi.cif.as_string(author), accession, q, u)
+    return result

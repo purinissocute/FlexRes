@@ -18,8 +18,8 @@ def test_pymol_script_uses_cmd_align() -> None:
         Path("metrics.json"),
     )
     assert "cmd.align(" in script
-    assert "mobile and chain B and polymer and name CA" in script
-    assert "ref and chain A and polymer and name CA" in script
+    assert "mobile and chain B and polymer.protein and name CA" in script
+    assert "ref and chain A and polymer.protein and name CA" in script
     assert "cmd.save(" in script
 
 
