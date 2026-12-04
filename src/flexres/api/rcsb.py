@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import re
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,21 @@ class RCSBClient:
         pdb_id = validate_pdb_id(pdb_id)
         return self._get(f"{RCSB_DATA_API}/polymer_entity/{pdb_id}/{entity_id}").json()
 
+    def search_sequence(self, sequence: str, force: bool = False) -> list[ComparisonTarget]:
+        path = self.cache.searches / f"mmseqs_{sha256(sequence.encode()).hexdigest()}.json"
+        if force or not self.cache.is_valid_file(path):
+            query = {
+                "query": {"type": "terminal", "service": "sequence", "parameters": {
+                    "sequence_type": "protein", "value": sequence,
+                    "identity_cutoff": 1.0, "evalue_cutoff": 1,
+                }},
+                "return_type": "polymer_entity",
+                "request_options": {"return_all_hits": True, "results_content_type": ["experimental"]},
+            }
+            response = self._post_json(RCSB_SEARCH_API, query)
+            self.cache.atomic_write_json(path, {} if response.status_code == 204 else response.json())
+        return self._targets(self.cache.read_json(path))
+
     def search_uniprot(self, uniprot_id: str, force: bool = False) -> list[ComparisonTarget]:
         path = self.cache.search_path(uniprot_id)
         if not force and self.cache.is_valid_file(path):
@@ -84,33 +100,29 @@ class RCSBClient:
                     },
                 },
                 "return_type": "polymer_entity",
-                "request_options": {"paginate": {"start": 0, "rows": 10000}},
+                "request_options": {"return_all_hits": True, "results_content_type": ["experimental"]},
             }
-            payload = self._post_json(RCSB_SEARCH_API, query).json()
+            response = self._post_json(RCSB_SEARCH_API, query)
+            payload = {} if response.status_code == 204 else response.json()
             self.cache.atomic_write_json(path, payload)
+        return self._targets(payload)
+
+    def _targets(self, payload: dict) -> list[ComparisonTarget]:
         targets: list[ComparisonTarget] = []
         for row in payload.get("result_set", []):
             identifier = row.get("identifier", "")
             if "_" not in identifier:
                 continue
             pdb_id, entity_id = identifier.split("_", 1)
-            try:
-                meta = self.polymer_entity_metadata(pdb_id, entity_id)
-            except Exception:
-                meta = {}
-            asym_ids = (
-                meta.get("rcsb_polymer_entity_container_identifiers", {}).get("asym_ids")
-                or meta.get("rcsb_polymer_entity_container_identifiers", {}).get("auth_asym_ids")
-                or []
-            )
-            auth_ids = meta.get("rcsb_polymer_entity_container_identifiers", {}).get("auth_asym_ids") or asym_ids
-            for idx, chain_id in enumerate(asym_ids):
+            meta = self.polymer_entity_metadata(pdb_id, entity_id)
+            identifiers = meta.get("rcsb_polymer_entity_container_identifiers", {})
+            for chain_id in identifiers.get("auth_asym_ids") or identifiers.get("asym_ids", []):
                 targets.append(
                     ComparisonTarget(
                         pdb_id=pdb_id.upper(),
                         chain_id=chain_id,
                         entity_id=entity_id,
-                        author_chain_id=auth_ids[idx] if idx < len(auth_ids) else None,
+                        author_chain_id=chain_id,
                     )
                 )
         return sorted(targets, key=lambda t: (t.pdb_id, t.chain_id, t.entity_id or ""))

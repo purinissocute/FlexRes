@@ -132,6 +132,9 @@ class AnalysisSettings(FlexresModel):
     alignment_rmsd_cutoff: float = 3.0
     output_formats: set[str] = Field(default_factory=lambda: {"csv", "json"})
     exclude_mutations: bool = True
+    alphafold_fallback: bool = False
+    alphafold_threshold: int = Field(default=2, ge=0)
+    combined_ranking: bool = False
     resume: bool = False
     log_level: str = "INFO"
 

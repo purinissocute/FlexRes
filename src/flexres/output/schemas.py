@@ -13,6 +13,8 @@ RESIDUE_COMPARISON_COLUMNS = [
     "ca_displacement_angstrom", "backbone_rmsd_angstrom", "side_chain_rmsd_angstrom", "in_reference_pocket",
     "distance_to_reference_ligand_angstrom", "comparison_release_date", "comparison_polymer_entity_id",
     "reference_sequence_coverage", "comparison_sequence_coverage", "sequence_identity", "alternate_location_used",
+    "structure_source", "prediction_confidence", "sequence_identical", "sequence_length",
+    "prediction_provider", "prediction_model_identifier",
 ]
 
 SKIPPED_COMPARISON_COLUMNS = ["pdb_id", "model", "chain", "stage", "reason", "details"]

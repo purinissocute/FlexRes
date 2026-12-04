@@ -236,6 +236,7 @@ def align_chain_pymol(
     comparison_chain_id: str,
     parse_aligned_comparison,
     pymol_executable: str = "pymol",
+    comparison_model: int = 1,
 ) -> tuple[ChainObservation, AlignmentResult]:
     """Align comparison to reference with PyMOL cmd.align and parse transformed coordinates."""
     pymol_executable = _resolve_pymol_executable(pymol_executable)
@@ -252,6 +253,7 @@ def align_chain_pymol(
                 comparison_chain_id,
                 _path_for_pymol(aligned_path, pymol_executable),
                 _path_for_pymol(metrics_path, pymol_executable),
+                comparison_model,
             ),
             encoding="utf-8",
         )
@@ -328,6 +330,7 @@ def _pymol_script(
     comparison_chain_id: str,
     aligned_path: Path,
     metrics_path: Path,
+    comparison_model: int = 1,
 ) -> str:
     return f"""
 from __future__ import annotations
@@ -336,7 +339,9 @@ import json
 from pymol import cmd
 
 cmd.load({str(reference_path)!r}, "ref")
-cmd.load({str(comparison_path)!r}, "mobile")
+cmd.load({str(comparison_path)!r}, "source_model")
+cmd.create("mobile", "source_model", {comparison_model}, 1)
+cmd.delete("source_model")
 result = cmd.align(
     "mobile and chain {comparison_chain_id} and polymer and name CA",
     "ref and chain {reference_chain_id} and polymer and name CA",

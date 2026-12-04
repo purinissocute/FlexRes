@@ -41,7 +41,7 @@ class SIFTSClient:
         result: dict[tuple[int, str], tuple[str, int]] = {}
         for accession, acc_payload in entry.items():
             for mapping in acc_payload.get("mappings", []):
-                if mapping.get("chain_id") != chain_id and mapping.get("struct_asym_id") != chain_id:
+                if (mapping.get("chain_id") or mapping.get("struct_asym_id")) != chain_id:
                     continue
                 start = mapping.get("start", {})
                 end = mapping.get("end", {})
@@ -61,7 +61,7 @@ class SIFTSClient:
         accessions: set[str] = set()
         for accession, acc_payload in entry.items():
             for mapping in acc_payload.get("mappings", []):
-                if mapping.get("chain_id") == chain_id or mapping.get("struct_asym_id") == chain_id:
+                if (mapping.get("chain_id") or mapping.get("struct_asym_id")) == chain_id:
                     accessions.add(accession)
         return accessions
 

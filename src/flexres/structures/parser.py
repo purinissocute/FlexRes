@@ -136,3 +136,48 @@ def find_ligand_heavy_atoms(
         f"ligand {ligand_name} {chain_id} {ligand_residue}{insertion_code} was not found uniquely.\n\n"
         f"Possible matching ligands:\n{detail}"
     )
+
+
+def polymer_sequences(path: Path) -> dict[str, str]:
+    """Index deposited protein sequences by author chain, including unobserved positions."""
+    block = gemmi.cif.read(str(path)).sole_block()
+    sequences = {}
+    canonical = dict(block.find("_entity_poly.", ["entity_id", "pdbx_seq_one_letter_code_can"]))
+    for entity, kind in block.find("_entity_poly.", ["entity_id", "type"]):
+        if not gemmi.cif.as_string(kind).startswith("polypeptide"):
+            continue
+        sequence = "".join(gemmi.cif.as_string(canonical.get(entity, "?")).split())
+        if not sequence:
+            # ModelCIF permits the full sequence as numbered monomers instead.
+            positions = {}
+            for eid, num, mon in block.find("_entity_poly_seq.", ["entity_id", "num", "mon_id"]):
+                if eid == entity:
+                    aa = gemmi.find_tabulated_residue(mon).one_letter_code.upper()
+                    if not aa.strip() or int(num) in positions:
+                        positions = {}
+                        break
+                    positions[int(num)] = aa
+            if positions and sorted(positions) == list(range(1, len(positions) + 1)):
+                sequence = "".join(positions[i] for i in sorted(positions))
+        if sequence and sequence.isalpha():
+            sequences[entity] = sequence
+    chains = {}
+    for auth, entity in block.find("_atom_site.", ["auth_asym_id", "label_entity_id"]):
+        if entity in sequences:
+            name = gemmi.cif.as_string(auth)
+            if chains.setdefault(name, sequences[entity]) != sequences[entity]:
+                raise StructureParseError(f"ambiguous protein sequence for chain {name}")
+    return chains
+
+
+def af2_chain_plddt(path: Path, chain_id: str, model_number: int) -> dict[int, float]:
+    """Read explicitly supplied AF2 CA confidence values by polymer position."""
+    block = gemmi.cif.read(str(path)).sole_block()
+    result = {}
+    for chain, model, atom, position, score in block.find("_atom_site.", [
+        "auth_asym_id", "pdbx_PDB_model_num", "label_atom_id", "label_seq_id", "B_iso_or_equiv",
+    ]):
+        if (gemmi.cif.as_string(chain) == chain_id and int(model) == model_number
+                and atom == "CA" and position not in {"?", "."} and score not in {"?", "."}):
+            result[int(position)] = float(score)
+    return result

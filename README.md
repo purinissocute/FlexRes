@@ -77,7 +77,7 @@ Exactly one analysis selection is required: `--all-residues`, or the complete li
 
 ## Method
 
-Flexres maps the selected reference chain to one UniProt accession using PDBe/SIFTS-style residue mappings. Candidate structures are searched by the same UniProt accession, not by homologous-sequence expansion. By default, mapped residues must also match the canonical UniProt sequence. Mutated reference or comparison residues are reported and excluded from residue-level side-chain RMSD calculations, while the rest of the structure is still analysed. Residues are compared only when both structures map to the same UniProt accession and UniProt residue number. PDB residue numbers alone are not used as residue identity. PyMOL performs the default structural superposition; UniProt mapping is still used for target selection and residue identity.
+FlexRes maps the experimental reference chain to a UniProt accession using SIFTS and searches RCSB for experimental polymer entities linked to that accession. Each candidate author chain must have the same complete deposited polymer sequence as the reference, character for character, including unresolved positions. A substitution, extension, deletion, or missing sequence metadata excludes the entire chain. Two identical experimental constructs can qualify even when they differ from full-length UniProt. The existing canonical-UniProt residue filter remains available for these constructs. `--include-mutations` does not relax chain equality.
 
 In pocket mode, the reference ligand is selected by ligand residue name, ligand chain, and ligand residue number. The reference pocket is every amino-acid residue in the selected reference chain with at least one protein heavy atom within the selected radius of any ligand heavy atom. The default pocket radius is 5 angstroms. Hydrogens are ignored. The resulting UniProt residue set is analysed across all comparison chains, even when the comparison structure lacks the ligand.
 
@@ -94,6 +94,21 @@ Comparison chains with global C-alpha alignment RMSD above `--alignment-rmsd-cut
 Missing residues or atoms are not imputed and are not assigned zero. They are reported in `skipped_residues.csv`.
 
 Multiple mapped chains from the same PDB entry are reported separately because they are separate experimental observations. Only coordinate model 1 is analysed for each chain.
+
+## Optional AlphaFold fallback
+
+```bash
+flexres analyse --pdb 8C1D --chain A --all-residues --output results/8C1D_AF \
+  --alphafold-fallback --alphafold-threshold 2 --combined-ranking
+```
+
+The fallback is opt-in. The threshold counts **additional distinct experimental PDB entries** with eligible chains, before alignment and pocket filtering. Multiple chains in one entry count once and are compared independently. When initially at or below the threshold, FlexRes also searches experimental entities with the RCSB MMseqs2 service for query sequences of at least 25 residues. Hits pass the same local sequence and accession checks. No local sequence-search installation is required. [RCSB Search API](https://search.rcsb.org/)
+
+If the final count is at or below the threshold, FlexRes queries AlphaFold DB by accession for existing AF2 monomer predictions. It caches prediction metadata and versioned ModelCIF files. Eligibility requires the declared range to cover positions 1 through the full UniProt length and the deposited chain sequence to match both the experimental reference and UniProt. Overlapping fragments are excluded. An experimental construct with tags or truncations will commonly have no eligible prediction. Each eligible predicted chain and coordinate model uses the selected alignment backend (PyMOL by default), the same global RMSD cutoff, and the same side-chain heavy-atom ranking. [AlphaFold DB downloads](https://alphafold.ebi.ac.uk/download)
+
+There is no verified general accession-based AF3 retrieval service for arbitrary UniProt proteins. FlexRes checks the model-generation method and currently retrieves AF2 monomers only. The prediction-provider interface supports adding a documented retrieval source later. No inference is run. [AlphaFold DB FAQ](https://alphafold.ebi.ac.uk/faq)
+
+Experimental comparisons and summaries retain their filenames. With fallback enabled, `predicted_residue_comparisons.csv` and the corresponding JSON array report model differences separately. `--combined-ranking` adds `combined_residue_comparisons.csv` and a combined JSON array sorted by the same metric. Observation rows include source, verified sequence length and equality, provider, versioned model identifier, and per-residue AF2 pLDDT from the Cα confidence field where available. Experimental confidence fields are empty. A prediction provides one structural hypothesis. Model error, uncertain side-chain placement, and omitted binding partners can all produce displacement. A high pLDDT does not establish a conformational change or experimentally validated flexibility.
 
 ## Outputs
 
