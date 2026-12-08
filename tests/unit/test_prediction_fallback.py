@@ -195,3 +195,53 @@ def test_truncated_reference_maps_variant_and_prediction_by_position(tmp_path, m
     assert len(result["predicted_residue_comparisons"]) == 5
     assert any(r["reason"] == "comparison_sequence_mismatch_mutation" and r["uniprot_residue_number"] == 3
                for r in result["skipped_residues"])
+
+
+def test_masked_rankings_and_global_filter(tmp_path, monkeypatch):
+    cache = CacheManager(tmp_path / "cache")
+    structure(cache.structure_path("REF1"))
+    path = structure(cache.structure_path("EXP1"), chains=("A", "B"))
+    lines = []
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if line.startswith("ATOM") and fields[6] == "A":
+            if fields[8] in {"2", "3"} and fields[3] in {"O", "CB"}:
+                fields[12] = str(float(fields[12]) + 5)
+            if fields[8] == "5" and fields[3] == "CA":
+                fields[10] = str(float(fields[10]) + 0.1)
+            line = " ".join(fields)
+        lines.append(line)
+    path.write_text("\n".join(lines) + "\n")
+    targets = [ComparisonTarget(pdb_id="EXP1", chain_id=c) for c in "AB"]
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *args, **kw: targets.copy())
+    monkeypatch.setattr(SIFTSClient, "chain_uniprot_accessions", lambda *args, **kw: {"P1"})
+    monkeypatch.setattr(SIFTSClient, "polymer_position_map", lambda *args, **kw: {i: i for i in range(1, 7)})
+    monkeypatch.setattr(UniProtClient, "canonical_sequence", lambda *args, **kw: "AAAAAA")
+
+    def run(folder, **settings):
+        return run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root,
+            output_dir=tmp_path / folder, all_residues=True,
+            alignment_backend="pymol" if shutil.which("pymol") else "kabsch", **settings))
+
+    baseline = run("default")
+    assert not (tmp_path / "default/backbone_rearranged_regions.csv").exists()
+    assert not (tmp_path / "default/residue_summary_masked.csv").exists()
+    assert "residue_summary_masked" not in baseline
+    result = run("mask", backbone_mask_cutoff=2.0)
+    assert result["residue_summary"] == baseline["residue_summary"]
+    assert all(r["sequence_identical"] for r in result["residue_comparisons"])
+    assert len(result["residue_comparisons"]) == 10
+    with (tmp_path / "mask/residue_comparisons.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(r["comparison_chain"], int(r["uniprot_residue_number"])) for r in rows
+            if r["backbone_masked"] == "True"] == [
+                (r["comparison_chain"], r["uniprot_residue_number"]) for r in result["residue_comparisons"]
+                if r["backbone_masked"]]
+    region, = result["backbone_rearranged_regions"]
+    assert (region["chain_id"], region["region_start"], region["region_end"]) == ("A", 2, 3)
+    counts = {r["uniprot_residue_number"]: r["comparison_count"] for r in result["residue_summary_masked"]}
+    assert counts == {1: 2, 2: 1, 3: 1, 4: 2, 5: 2}
+    rejected = run("strict_global", alignment_rmsd_cutoff=0.001, backbone_mask_cutoff=2.0)
+    assert [s["chain"] for s in rejected["skipped_comparisons"] if s["reason"] == "poor_global_alignment"] == ["A"]
+    assert {r["comparison_chain"] for r in rejected["residue_comparisons"]} == {"B"}
+    assert rejected["backbone_rearranged_regions"] == []

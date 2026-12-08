@@ -142,3 +142,23 @@ python -m pytest -q -m live
 ## APIs and cache
 
 Flexres uses RCSB for mmCIF downloads and UniProt-to-PDB search, and PDBe/SIFTS-style mappings for chain and residue mapping. Cached files are stored under the platform cache directory by default, normally `~/.cache/flexres/`, with separate folders for structures, mappings, searches, and metadata. Use `--cache-dir` to override and `--force-redownload` to refresh cached content.
+
+## Residue-level backbone masking
+
+The default global side-chain RMSD measures same-named heavy atoms after fitting the comparison chain. Translation or rotation of a residue’s backbone can therefore raise its score even when the side chain moves rigidly with it. Two independent options help interpret that displacement.
+
+```bash
+flexres analyse --pdb 8C1D --chain A --all-residues --output results/8C1D_masked \
+  --alignment-rmsd-cutoff 3.0 --backbone-mask-cutoff 2.0 \
+  --backbone-relative-sidechain-rmsd
+```
+
+- `--alignment-rmsd-cutoff` applies first to the whole-chain fit. Its default is 3.0 Å.
+- `--backbone-mask-cutoff` is disabled by default. For a chain that passes the global cutoff, FlexRes measures RMSD over N, CA, C and O in the globally aligned coordinates. An observation is masked only when its full-precision backbone RMSD **exceeds** the supplied cutoff. Equality passes. Other observations of the same residue and other residues in the chain are evaluated independently.
+- `--backbone-relative-sidechain-rmsd` optionally fits each comparison residue’s N, CA and C onto the corresponding reference atoms by a proper rigid-body transform. It applies the transform to that residue’s side-chain heavy atoms. The local score accommodates equivalent atom names in Arg, Asp, Glu, Leu, Val, Phe and Tyr, including coupled ring swaps. For partial side chains it maximizes the number of matching atoms before minimizing RMSD. Missing or collinear fit atoms, or no corresponding side-chain atoms, leave the local score empty. This option works with or without masking.
+
+Raw experimental and prediction files retain masked observations. `sidechain_rmsd_global_angstrom` duplicates the original `side_chain_rmsd_angstrom`; the optional local measurement is `sidechain_rmsd_backbone_relative_angstrom`. Status, reason and threshold appear alongside the measurements. With masking enabled, a complete backbone can contribute to a region even when the side chain cannot be scored. Such a row has an empty global side-chain score and is excluded from both rankings.
+
+Use `residue_summary_masked.csv` as the experimental ranking when masking is enabled. It applies the existing global side-chain ranking to the surviving observations. The original `residue_summary.csv` still includes all rankable experimental measurements. `backbone_rearranged_regions.csv` reports consecutive masked UniProt positions separately by comparison structure, chain, model and source. Missing positions and positions at or below the cutoff break a run. In pocket mode only selected pocket residues contribute. JSON output includes the corresponding masked summary and region arrays. These two reports are produced only when a mask cutoff is supplied.
+
+The 2.0 Å cutoff in the example is a user choice. Coordinate uncertainty, global alignment quality and domain motion can all affect the backbone measurement. A mask can also hide genuine coupled backbone and side-chain rearrangements. Inspect the raw global and local scores together, especially for partial side chains and predicted models.

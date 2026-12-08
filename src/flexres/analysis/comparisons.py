@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from flexres.analysis.metrics import backbone_rmsd, ca_displacement, missing_backbone_atoms, side_chain_rmsd
+from flexres.analysis.metrics import backbone_relative_side_chain_rmsd, backbone_rmsd, ca_displacement, missing_backbone_atoms, side_chain_rmsd
+from flexres.structures.atoms import BACKBONE_ATOMS
 from flexres.models import AlignmentResult, ChainObservation, ResidueComparison, ResidueObservation, SkippedResidue
 
 
@@ -13,6 +14,9 @@ def compare_residues(
     residue_numbers: set[int],
     pocket_distances: dict[int, float],
     skipped_mutation_residues: dict[int, str] | None = None,
+    *,
+    mask_cutoff: float | None = None,
+    local_rmsd: bool = False,
 ) -> tuple[list[ResidueComparison], list[SkippedResidue]]:
     rows: list[ResidueComparison] = []
     skipped: list[SkippedResidue] = []
@@ -42,47 +46,12 @@ def compare_residues(
             skipped.append(_skip(reference, comparison, uniprot_resno, "comparison_sequence_mismatch_mutation",
                                  missing_comp=[comp.key.residue_name], ref_resno=ref.key.residue_number))
             continue
-        missing_ref = missing_backbone_atoms(ref.atoms)
-        missing_comp = missing_backbone_atoms(comp.atoms)
-        if ref.atoms.ca is None or comp.atoms.ca is None:
-            skipped.append(_skip(reference, comparison, uniprot_resno, "missing_ca", missing_ref, missing_comp, ref.key.residue_number))
-            continue
-        if missing_ref or missing_comp:
-            skipped.append(
-                _skip(reference, comparison, uniprot_resno, "missing_backbone_atoms", missing_ref, missing_comp, ref.key.residue_number)
-            )
-            continue
-        if not ref.side_chain_heavy_atoms or not comp.side_chain_heavy_atoms:
-            skipped.append(_skip(reference, comparison, uniprot_resno, "missing_side_chain_heavy_atoms", ref_resno=ref.key.residue_number))
-            continue
-        ref_atoms = {"N": ref.atoms.n, "CA": ref.atoms.ca, "C": ref.atoms.c, "O": ref.atoms.o}
-        comp_atoms = {"N": comp.atoms.n, "CA": comp.atoms.ca, "C": comp.atoms.c, "O": comp.atoms.o}
-        try:
-            side_chain_value = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms)
-        except ValueError:
-            skipped.append(_skip(reference, comparison, uniprot_resno, "no_common_side_chain_heavy_atoms", ref_resno=ref.key.residue_number))
-            continue
-        rows.append(
-            ResidueComparison(
-                reference=ref.key,
-                comparison=comp.key,
-                ca_displacement_angstrom=ca_displacement(ref.atoms.ca, comp.atoms.ca),
-                backbone_rmsd_angstrom=backbone_rmsd(ref_atoms, comp_atoms),  # type: ignore[arg-type]
-                side_chain_rmsd_angstrom=side_chain_value,
-                in_reference_pocket=uniprot_resno in pocket_distances,
-                distance_to_reference_ligand_angstrom=pocket_distances.get(uniprot_resno),
-                experimental_method=comparison.experimental_method,
-                resolution_angstrom=comparison.resolution_angstrom,
-                aligned_ca_count=alignment.aligned_ca_count,
-                global_ca_rmsd_angstrom=alignment.global_ca_rmsd_angstrom,
-                comparison_release_date=comparison.release_date,
-                comparison_polymer_entity_id=comparison.polymer_entity_id,
-                reference_sequence_coverage=comparison.reference_sequence_coverage,
-                comparison_sequence_coverage=comparison.comparison_sequence_coverage,
-                sequence_identity=comparison.sequence_identity,
-                alternate_location_used=comp.alternate_location_used or ref.alternate_location_used,
-            )
-        )
+        row, skip = _compare_residue(reference, comparison, alignment, uniprot_resno, ref, comp,
+                                     pocket_distances, mask_cutoff, local_rmsd)
+        if row is not None:
+            rows.append(row)
+        if skip is not None:
+            skipped.append(skip)
     return sorted(rows, key=lambda r: (-(r.side_chain_rmsd_angstrom or -1.0), r.comparison.pdb_id, r.comparison.chain_id, r.reference.uniprot_residue_number)), skipped
 
 
@@ -132,28 +101,46 @@ def _compare_residue(
     ref: ResidueObservation,
     comp: ResidueObservation,
     pocket_distances: dict[int, float],
+    mask_cutoff: float | None = None,
+    local_rmsd: bool = False,
 ) -> tuple[ResidueComparison | None, SkippedResidue | None]:
     missing_ref = missing_backbone_atoms(ref.atoms)
     missing_comp = missing_backbone_atoms(comp.atoms)
-    if ref.atoms.ca is None or comp.atoms.ca is None:
-        return None, _skip(reference, comparison, uniprot_resno, "missing_ca", missing_ref, missing_comp, ref.key.residue_number)
+    backbone = None
+    global_sidechain = None
+    local = backbone_relative_side_chain_rmsd(ref, comp) if local_rmsd else None
+    reason = None
     if missing_ref or missing_comp:
-        return None, _skip(reference, comparison, uniprot_resno, "missing_backbone_atoms", missing_ref, missing_comp, ref.key.residue_number)
-    if not ref.side_chain_heavy_atoms or not comp.side_chain_heavy_atoms:
-        return None, _skip(reference, comparison, uniprot_resno, "missing_side_chain_heavy_atoms", ref_resno=ref.key.residue_number)
-    ref_atoms = {"N": ref.atoms.n, "CA": ref.atoms.ca, "C": ref.atoms.c, "O": ref.atoms.o}
-    comp_atoms = {"N": comp.atoms.n, "CA": comp.atoms.ca, "C": comp.atoms.c, "O": comp.atoms.o}
-    try:
-        side_chain_value = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms)
-    except ValueError:
-        return None, _skip(reference, comparison, uniprot_resno, "no_common_side_chain_heavy_atoms", ref_resno=ref.key.residue_number)
+        reason = "missing_ca" if "CA" in missing_ref + missing_comp else "missing_backbone_atoms"
+    else:
+        backbone = backbone_rmsd(
+            {atom: getattr(ref.atoms, atom.lower()) for atom in BACKBONE_ATOMS},
+            {atom: getattr(comp.atoms, atom.lower()) for atom in BACKBONE_ATOMS},
+        )
+        if not ref.side_chain_heavy_atoms or not comp.side_chain_heavy_atoms:
+            reason = "missing_side_chain_heavy_atoms"
+        else:
+            try:
+                global_sidechain = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms)
+            except ValueError:
+                reason = "no_common_side_chain_heavy_atoms"
+    skip = None
+    if reason:
+        skip = _skip(reference, comparison, uniprot_resno, reason, missing_ref, missing_comp, ref.key.residue_number)
+        if local is None and (mask_cutoff is None or backbone is None):
+            return None, skip
+    masked = mask_cutoff is not None and backbone is not None and backbone > mask_cutoff
     comp_key = comp.key.model_copy(update={"uniprot_id": ref.key.uniprot_id, "uniprot_residue_number": ref.key.uniprot_residue_number})
     return ResidueComparison(
         reference=ref.key,
         comparison=comp_key,
         ca_displacement_angstrom=ca_displacement(ref.atoms.ca, comp.atoms.ca),
-        backbone_rmsd_angstrom=backbone_rmsd(ref_atoms, comp_atoms),  # type: ignore[arg-type]
-        side_chain_rmsd_angstrom=side_chain_value,
+        backbone_rmsd_angstrom=backbone,
+        backbone_masked=masked,
+        backbone_mask_reason="backbone_rmsd_above_cutoff" if masked else None,
+        backbone_mask_cutoff_angstrom=mask_cutoff,
+        sidechain_rmsd_backbone_relative_angstrom=local,
+        side_chain_rmsd_angstrom=global_sidechain,
         in_reference_pocket=uniprot_resno in pocket_distances,
         distance_to_reference_ligand_angstrom=pocket_distances.get(uniprot_resno),
         experimental_method=comparison.experimental_method,
@@ -166,7 +153,7 @@ def _compare_residue(
         comparison_sequence_coverage=comparison.comparison_sequence_coverage,
         sequence_identity=comparison.sequence_identity,
         alternate_location_used=comp.alternate_location_used or ref.alternate_location_used,
-    ), None
+    ), skip
 
 
 def _residue_auth_key(residue: ResidueObservation) -> int:

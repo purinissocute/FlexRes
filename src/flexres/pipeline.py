@@ -9,6 +9,7 @@ from pathlib import Path
 from flexres.analysis.alignment import align_chain_biopython, align_chain_kabsch, align_chain_pymol, mapped_fit_residues
 from flexres.analysis.comparisons import compare_residues
 from flexres.analysis.pocket import detect_pocket_residues
+from flexres.analysis.regions import backbone_regions, REGION_COLUMNS
 from flexres.analysis.summaries import summarize_residue_comparisons
 from flexres.api.predictions import AlphaFoldDB, Prediction, PredictionProvider
 from flexres.api.rcsb import RCSBClient, validate_pdb_id
@@ -188,12 +189,19 @@ def run_analysis(settings: AnalysisSettings) -> dict:
                 skipped_comparisons.append(SkippedComparison(pdb_id=prediction.identifier, stage="prediction", reason="retrieval_failed", details=str(exc)))
 
     ranked_rows = sorted(
-        [row for row in comparisons if row["side_chain_rmsd_angstrom"] is not None],
-        key=lambda row: (-row["side_chain_rmsd_angstrom"], row["comparison_pdb_id"], row["comparison_model"], row["comparison_chain"], row["uniprot_residue_number"]),
+        comparisons,
+        key=lambda row: (row["side_chain_rmsd_angstrom"] is None, -(row["side_chain_rmsd_angstrom"] or 0), row["comparison_pdb_id"], row["comparison_model"], row["comparison_chain"], row["uniprot_residue_number"]),
     )
     comparison_rows = [row for row in ranked_rows if row["structure_source"] == "experimental"]
     predicted_rows = [row for row in ranked_rows if row["structure_source"] != "experimental"]
-    summary_rows = summarize_residue_comparisons(comparison_rows)
+    rankable = [row for row in comparison_rows if row["side_chain_rmsd_angstrom"] is not None]
+    summary_rows = summarize_residue_comparisons(rankable)
+    masked_outputs = {}
+    if settings.backbone_mask_cutoff is not None:
+        masked_outputs["residue_summary_masked"] = summarize_residue_comparisons(
+            [row for row in rankable if not row["backbone_masked"]])
+        masked_outputs["backbone_rearranged_regions"] = backbone_regions(ranked_rows)
+
     skipped_comparison_rows = sorted([flatten_skipped_comparison(row) for row in skipped_comparisons], key=lambda r: (r["pdb_id"], r.get("model") or 0, r.get("chain") or "", r["reason"]))
     skipped_residue_rows = sorted([flatten_skipped_residue(row) for row in skipped_residues], key=lambda r: (r.get("comparison_pdb_id") or "", r.get("comparison_model") or 0, r.get("comparison_chain") or "", r.get("uniprot_residue_number") or -1, r["reason"]))
 
@@ -209,6 +217,15 @@ def run_analysis(settings: AnalysisSettings) -> dict:
             write_csv(settings.output_dir / "combined_residue_comparisons.csv", ranked_rows, RESIDUE_COMPARISON_COLUMNS)
         write_csv(settings.output_dir / "residue_comparisons.csv", comparison_rows, RESIDUE_COMPARISON_COLUMNS)
         write_csv(settings.output_dir / "residue_summary.csv", summary_rows)
+        if masked_outputs:
+            summary_columns = list(summary_rows[0]) if summary_rows else [
+                "uniprot_id", "uniprot_residue_number", "reference_residue_name", "reference_residue_number",
+                "comparison_count", "mean_side_chain_rmsd_angstrom", "sd_side_chain_rmsd_angstrom",
+                "max_side_chain_rmsd_angstrom", "p90_side_chain_rmsd_angstrom"]
+            write_csv(settings.output_dir / "residue_summary_masked.csv",
+                      masked_outputs["residue_summary_masked"], summary_columns)
+            write_csv(settings.output_dir / "backbone_rearranged_regions.csv",
+                      masked_outputs["backbone_rearranged_regions"], REGION_COLUMNS)
         write_csv(settings.output_dir / "skipped_comparisons.csv", skipped_comparison_rows, SKIPPED_COMPARISON_COLUMNS)
         write_csv(settings.output_dir / "skipped_residues.csv", skipped_residue_rows, SKIPPED_RESIDUE_COLUMNS)
 
@@ -233,6 +250,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
         "alignments": alignments,
         "residue_comparisons": comparison_rows,
         "residue_summary": summary_rows,
+        **masked_outputs,
         "skipped_comparisons": skipped_comparison_rows,
         "skipped_residues": skipped_residue_rows,
     }
@@ -365,7 +383,9 @@ def _analyse_target(
                     )
                 )
                 continue
-            rows, skips = compare_residues(reference, aligned, alignment, residue_numbers, pocket_distances, mutated_residues)
+            rows, skips = compare_residues(reference, aligned, alignment, residue_numbers, pocket_distances,
+                                           mutated_residues, mask_cutoff=settings.backbone_mask_cutoff,
+                                           local_rmsd=settings.backbone_relative_sidechain_rmsd)
             provenance = {
                 "structure_source": prediction.source if prediction else "experimental",
                 "sequence_identical": sequence == ref_sequence if sequence and ref_sequence else None,

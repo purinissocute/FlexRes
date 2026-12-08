@@ -76,6 +76,10 @@ class ResidueComparison(FlexresModel):
     comparison: ResidueKey
     ca_displacement_angstrom: float | None
     backbone_rmsd_angstrom: float | None
+    backbone_masked: bool = False
+    backbone_mask_reason: str | None = None
+    backbone_mask_cutoff_angstrom: float | None = None
+    sidechain_rmsd_backbone_relative_angstrom: float | None = None
     side_chain_rmsd_angstrom: float | None
     in_reference_pocket: bool
     distance_to_reference_ligand_angstrom: float | None = None
@@ -129,6 +133,8 @@ class AnalysisSettings(FlexresModel):
     max_workers: int = 4
     alignment_backend: Literal["kabsch", "pymol", "biopython"] = "pymol"
     pymol_executable: str = "pymol"
+    backbone_mask_cutoff: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    backbone_relative_sidechain_rmsd: bool = False
     alignment_rmsd_cutoff: float = 3.0
     output_formats: set[str] = Field(default_factory=lambda: {"csv", "json"})
     exclude_mutations: bool = True
