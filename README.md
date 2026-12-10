@@ -91,7 +91,7 @@ For each comparison chain and model, the comparison chain is globally aligned to
 - `backbone_rmsd_angstrom`: RMSD over N, CA, C, and O without a second residue-level superposition.
 - `side_chain_rmsd_angstrom`: RMSD over corresponding side-chain heavy atoms without a second residue-level superposition. This is the primary ranked metric. Terminal backbone oxygens (OXT, OT1 and OT2) are excluded from side-chain measurements.
 
-Chain fitting requires at least three non-collinear Cα pairs in both structures, including the final retained set after refinement. A geometrically insufficient fit is recorded as `underdetermined_alignment`. Pocket radii and global alignment cutoffs must be finite and nonnegative.
+Chain fitting requires at least three non-collinear Cα pairs in both structures, including the final retained set after refinement. A geometrically insufficient fit is recorded as `underdetermined_alignment`. Biopython stops refinement at the last valid fit if pruning would leave fewer than three non-collinear pairs. The global cutoff still evaluates all paired Cα atoms. Pocket radii, global alignment cutoffs and backbone mask cutoffs must be finite and nonnegative.
 
 All three backends apply `--alignment-rmsd-cutoff` to the RMSD of **all reliably paired, amino-acid-matched Cα atoms after the final chain transform**, including atoms omitted during fit refinement. This score covers the whole mapped overlap, including in pocket mode. Values above the cutoff (default 3.0 Å) exclude the comparison and are reported in `skipped_comparisons.csv`. The backends can produce different transforms.
 

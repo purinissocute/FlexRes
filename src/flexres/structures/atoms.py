@@ -49,7 +49,7 @@ def clean_gemmi_text(value: object) -> str:
 
 def is_hydrogen(atom: object) -> bool:
     element = getattr(getattr(atom, "element", None), "name", "")
-    if element:
+    if element and element.upper() != "X":
         return element.upper() in {"H", "D", "T"}
     return atom.name.strip().lstrip("0123456789").upper().startswith(("H", "D"))
 

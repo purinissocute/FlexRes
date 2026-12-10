@@ -120,7 +120,11 @@ def align_chain_biopython(
         next_indices = kept_indices[distances <= outlier_cutoff_angstrom]
         if len(next_indices) == len(kept_indices):
             break
-        _validate_chain_fit(mobile_all[next_indices], target_all[next_indices], "Biopython outlier refinement")
+        try:
+            _validate_chain_fit(mobile_all[next_indices], target_all[next_indices], "Biopython outlier refinement")
+        except UnderdeterminedAlignmentError:
+            # Keep the last valid transform and its matching fit statistics.
+            break
         kept_indices = next_indices
         rotation, translation, rmsd_after = _svd_fit(
             SVDSuperimposer, mobile_all[kept_indices], target_all[kept_indices])

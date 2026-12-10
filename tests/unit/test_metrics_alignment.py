@@ -100,9 +100,17 @@ def test_chain_fit_rejects_insufficient_geometry(backend, coords):
         backend(chain(coords), chain(coords))
 
 
-def test_biopython_rejects_collinear_refinement():
-    from flexres.exceptions import UnderdeterminedAlignmentError
+def test_biopython_keeps_previous_fit_for_collinear_refinement():
     ref = chain([[i, 0, 0] for i in range(20)] + [[10, 1, 0]])
     comp = chain([[i, 0, 0] for i in range(20)] + [[10, 12, 0]])
-    with pytest.raises(UnderdeterminedAlignmentError, match="refinement"):
-        align_chain_biopython(ref, comp)
+    _, initial = align_chain_biopython(ref, comp, max_cycles=0)
+    _, result = align_chain_biopython(ref, comp)
+    assert result == initial
+
+
+def test_biopython_keeps_valid_fit_when_all_residuals_exceed_refinement_cutoff():
+    coords = np.vstack([np.eye(3), -np.eye(3)])
+    _, result = align_chain_biopython(chain(coords.tolist()), chain((3.5 * coords).tolist()))
+    assert result.global_ca_rmsd_angstrom == pytest.approx(2.5)
+    assert result.aligned_ca_count == result.paired_ca_count == 6
+    assert result.alignment_cycles == 0

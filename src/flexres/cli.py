@@ -17,8 +17,8 @@ app = typer.Typer(help="Identify residues with experimentally observed side-chai
 console = Console()
 
 
-def _finite_distance(value: float) -> float:
-    if not isfinite(value):
+def _finite_distance(value: float | None) -> float | None:
+    if value is not None and not isfinite(value):
         raise typer.BadParameter("distance must be finite")
     return value
 
@@ -46,7 +46,7 @@ def analyse(
     alignment_backend: Literal["pymol", "kabsch", "biopython"] = typer.Option("pymol", "--alignment-backend", help="Structural alignment backend."),
     pymol_executable: str = typer.Option("pymol", "--pymol-executable", help="PyMOL executable path when using --alignment-backend pymol."),
     alignment_rmsd_cutoff: float = typer.Option(3.0, "--alignment-rmsd-cutoff", min=0.0, callback=_finite_distance, help="Skip comparison chains with global C-alpha alignment RMSD above this value."),
-    backbone_mask_cutoff: float | None = typer.Option(None, "--backbone-mask-cutoff", min=0.0,
+    backbone_mask_cutoff: float | None = typer.Option(None, "--backbone-mask-cutoff", min=0.0, callback=_finite_distance,
         help="Mask residue observations above this backbone RMSD (angstroms)."),
     backbone_relative_sidechain_rmsd: bool = typer.Option(False, "--backbone-relative-sidechain-rmsd",
         help="Also compute side-chain RMSD after fitting each residue's N, CA and C."),

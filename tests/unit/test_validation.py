@@ -29,7 +29,7 @@ def test_invalid_analysis_options_fail_before_retrieval(monkeypatch, tmp_path, s
     assert result.exit_code == 2
 
 
-@pytest.mark.parametrize("field", ["pocket_radius", "alignment_rmsd_cutoff"])
+@pytest.mark.parametrize("field", ["pocket_radius", "alignment_rmsd_cutoff", "backbone_mask_cutoff"])
 @pytest.mark.parametrize("value", ["-1", "nan", "inf", "-inf", "0"])
 def test_finite_nonnegative_distances(monkeypatch, tmp_path, field, value):
     from typer.testing import CliRunner
