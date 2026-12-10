@@ -41,7 +41,8 @@ def common_ca_arrays(reference: ChainObservation, comparison: ChainObservation) 
     comp_coords: list[list[float]] = []
     used: list[int] = []
     for uniprot_resno in common:
-        if _one_letter(reference.residues[uniprot_resno]) != _one_letter(comparison.residues[uniprot_resno]):
+        ref_aa = _one_letter(reference.residues[uniprot_resno])
+        if ref_aa == "X" or ref_aa != _one_letter(comparison.residues[uniprot_resno]):
             continue
         ref_ca = reference.residues[uniprot_resno].atoms.ca
         comp_ca = comparison.residues[uniprot_resno].atoms.ca
@@ -69,6 +70,8 @@ def align_chain_kabsch(reference: ChainObservation, comparison: ChainObservation
         translation=translation.tolist(),
         global_ca_rmsd_angstrom=rmsd,
         aligned_ca_count=len(used),
+        paired_ca_count=len(used),
+        fit_ca_fraction=1.0,
         aligned_residue_count=len(used),
         backend="kabsch",
     )
@@ -100,16 +103,17 @@ def align_chain_biopython(
     rmsd_after = rmsd_before
     cycles = 0
     for cycle in range(1, max_cycles + 1):
-        target = np.asarray([fit_pairs[index][0].atoms.ca for index in kept_indices], dtype=float)
-        mobile = np.asarray([fit_pairs[index][1].atoms.ca for index in kept_indices], dtype=float)
-        rotation, translation, rmsd_after = _svd_fit(SVDSuperimposer, mobile, target)
-        transformed = mobile @ rotation + translation
-        distances = np.sqrt(np.sum((transformed - target) ** 2, axis=1))
+        transformed = mobile_all[kept_indices] @ rotation + translation
+        distances = np.linalg.norm(transformed - target_all[kept_indices], axis=1)
         next_indices = kept_indices[distances <= outlier_cutoff_angstrom]
         if len(next_indices) < 3 or len(next_indices) == len(kept_indices):
             break
         kept_indices = next_indices
+        rotation, translation, rmsd_after = _svd_fit(
+            SVDSuperimposer, mobile_all[kept_indices], target_all[kept_indices])
         cycles = cycle
+
+    all_residuals = mobile_all @ rotation + translation - target_all
 
     transformed_residues = {
         resno: transform_residue(residue, rotation, translation)
@@ -124,7 +128,9 @@ def align_chain_biopython(
     result = AlignmentResult(
         rotation=rotation.tolist(),
         translation=translation.tolist(),
-        global_ca_rmsd_angstrom=float(rmsd_after),
+        global_ca_rmsd_angstrom=float(np.sqrt(np.mean(np.sum(all_residuals ** 2, axis=1)))),
+        paired_ca_count=len(fit_pairs),
+        fit_ca_fraction=len(kept_indices) / len(fit_pairs),
         aligned_ca_count=int(len(kept_indices)),
         alignment_rmsd_after_outlier_rejection=float(rmsd_after),
         aligned_atom_count_after_outlier_rejection=int(len(kept_indices)),
@@ -242,7 +248,9 @@ def align_chain_pymol(
         result = AlignmentResult(
             rotation=np.eye(3).tolist(),
             translation=[0.0, 0.0, 0.0],
-            global_ca_rmsd_angstrom=float(metrics["rmsd_after_refinement"]),
+            global_ca_rmsd_angstrom=metrics["all_pair_rmsd"],
+            paired_ca_count=metrics["paired_ca_count"],
+            fit_ca_fraction=metrics["aligned_atom_count_after_refinement"] / metrics["paired_ca_count"],
             aligned_ca_count=int(metrics["aligned_atom_count_after_refinement"]),
             alignment_rmsd_after_outlier_rejection=float(metrics["rmsd_after_refinement"]),
             aligned_atom_count_after_outlier_rejection=int(metrics["aligned_atom_count_after_refinement"]),
@@ -308,17 +316,34 @@ cmd.delete("source_model")
 ref_fit = "ref and chain {reference_chain_id} and polymer.protein and name CA"
 mobile_fit = "mobile and chain {comparison_chain_id} and polymer.protein and name CA"
 fit_residues = {fit_residues!r}
-if fit_residues is not None:
-    for selection, obj, numbers in [(ref_fit, "ref", fit_residues[0]), (mobile_fit, "mobile", fit_residues[1])]:
-        indices = []
-        cmd.iterate(selection, "indices.append(index) if resi in allowed else None",
-                    space={{"indices": indices, "allowed": set(numbers)}})
-        cmd.select_list(obj + "_fit", obj, indices, mode="index")
-    ref_fit, mobile_fit = "ref_fit", "mobile_fit"
+# Select one CA per residue with the parser's occupancy/alternate-location priority.
+def select_ca(obj, selection, numbers):
+    chosen = {{}}
+    for atom in cmd.get_model(selection, state=1).atom:
+        priority = (-atom.q, atom.alt != "", atom.alt != "A", atom.alt)
+        if atom.resi not in chosen or priority < chosen[atom.resi][0]:
+            chosen[atom.resi] = (priority, atom.index)
+    indices = [chosen[resi][1] for resi in (numbers if numbers is not None else chosen)]
+    cmd.select_list(obj + "_fit", obj, indices, mode="index")
+    return indices
+
+ref_indices = select_ca("ref", ref_fit, fit_residues[0] if fit_residues else None)
+mobile_indices = select_ca("mobile", mobile_fit, fit_residues[1] if fit_residues else None)
+ref_fit, mobile_fit = "ref_fit", "mobile_fit"
+if fit_residues is None:
+    # Standalone use without a UniProt map: capture all sequence-aligned pairs before refinement.
+    cmd.align(mobile_fit, ref_fit, cycles=0, transform=0, mobile_state=1, target_state=1, object="initial_pairs")
+    paired_indices = [dict(column) for column in cmd.get_raw_alignment("initial_pairs")]
+    index_pairs = [(p["ref"], p["mobile"]) for p in paired_indices if "ref" in p and "mobile" in p]
+    cmd.delete("initial_pairs")
+else:
+    if len(ref_indices) != len(mobile_indices):
+        raise ValueError("mismatched mapped C-alpha pair lists")
+    index_pairs = list(zip(ref_indices, mobile_indices))
 result = cmd.align(
     mobile_fit,
     ref_fit,
-    quiet=1,
+    quiet=1, mobile_state=1, target_state=1,
     object="aln",
     reset=1,
 )
@@ -346,8 +371,14 @@ for column in cmd.get_raw_alignment("aln"):
         "comparison_residue_number": mobile_atom[1],
         "comparison_residue_name": mobile_atom[2],
     }})
+# get_model returns coordinates in the final fitted frame. Keep rejected pairs in the score.
+ref_xyz = {{a.index: a.coord for a in cmd.get_model(ref_fit, state=1).atom}}
+mobile_xyz = {{a.index: a.coord for a in cmd.get_model(mobile_fit, state=1).atom}}
+squared = [sum((x - y) ** 2 for x, y in zip(ref_xyz[r], mobile_xyz[m])) for r, m in index_pairs]
 cmd.save({str(aligned_path)!r}, "mobile")
 metrics = {{
+    "paired_ca_count": len(squared),
+    "all_pair_rmsd": (sum(squared) / len(squared)) ** 0.5,
     "rmsd_after_refinement": result[0],
     "aligned_atom_count_after_refinement": result[1],
     "cycles": result[2],

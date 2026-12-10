@@ -30,7 +30,7 @@ def analyse(
     ligand_name: str | None = typer.Option(None, "--ligand-name", help="Reference ligand residue name."),
     ligand_chain: str | None = typer.Option(None, "--ligand-chain", help="Reference ligand chain ID."),
     ligand_residue: int | None = typer.Option(None, "--ligand-residue", help="Reference ligand residue number."),
-    ligand_insertion_code: str = typer.Option("", "--ligand-insertion-code", help="Reference ligand insertion code."),
+    ligand_insertion_code: str | None = typer.Option(None, "--ligand-insertion-code", help="Reference ligand insertion code."),
     pocket_radius: float = typer.Option(5.0, "--pocket-radius", help="Pocket heavy-atom radius in angstroms."),
     include_reference_entry: bool = typer.Option(True, "--include-reference-entry/--exclude-reference-entry"),
     cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache directory."),
@@ -53,9 +53,12 @@ def analyse(
 ) -> None:
     """Run residue variability analysis."""
     ligand_complete = ligand_name is not None and ligand_chain is not None and ligand_residue is not None
-    if all_residues == ligand_complete:
+    ligand_selected = any(value is not None for value in (ligand_name, ligand_chain, ligand_residue, ligand_insertion_code))
+    if (all_residues and ligand_selected) or (not all_residues and not ligand_complete):
         raise typer.BadParameter("choose exactly one of --all-residues or complete ligand options")
     formats = {item.strip().lower() for item in output_format.split(",") if item.strip()}
+    if not formats:
+        raise typer.BadParameter("choose at least one output format: csv or json", param_hint="--output-format")
     unknown = formats - {"csv", "json"}
     if unknown:
         raise typer.BadParameter(f"unsupported output format(s): {', '.join(sorted(unknown))}")
@@ -67,7 +70,7 @@ def analyse(
         ligand_name=ligand_name,
         ligand_chain=ligand_chain,
         ligand_residue=ligand_residue,
-        ligand_insertion_code=ligand_insertion_code,
+        ligand_insertion_code=ligand_insertion_code or "",
         pocket_radius=pocket_radius,
         include_reference_entry=include_reference_entry,
         cache_dir=cache_dir,

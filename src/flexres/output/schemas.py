@@ -16,7 +16,7 @@ RESIDUE_COMPARISON_COLUMNS = [
     "structure_source", "prediction_confidence", "sequence_identical", "sequence_length",
     "prediction_provider", "prediction_model_identifier",
     "backbone_masked", "backbone_mask_reason", "backbone_mask_cutoff_angstrom",
-    "sidechain_rmsd_global_angstrom", "sidechain_rmsd_backbone_relative_angstrom",
+    "sidechain_rmsd_global_angstrom", "sidechain_rmsd_backbone_relative_angstrom", "paired_ca_count", "fit_ca_fraction",
 ]
 
 SKIPPED_COMPARISON_COLUMNS = ["pdb_id", "model", "chain", "stage", "reason", "details"]
@@ -46,6 +46,8 @@ def flatten_comparison(row: ResidueComparison) -> dict:
         "experimental_method": row.experimental_method,
         "resolution_angstrom": row.resolution_angstrom,
         "aligned_ca_count": row.aligned_ca_count,
+        "paired_ca_count": row.paired_ca_count,
+        "fit_ca_fraction": row.fit_ca_fraction,
         "global_ca_rmsd_angstrom": row.global_ca_rmsd_angstrom,
         "ca_displacement_angstrom": row.ca_displacement_angstrom,
         "backbone_rmsd_angstrom": row.backbone_rmsd_angstrom,

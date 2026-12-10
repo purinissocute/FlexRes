@@ -121,7 +121,7 @@ def _compare_residue(
             reason = "missing_side_chain_heavy_atoms"
         else:
             try:
-                global_sidechain = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms)
+                global_sidechain = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms, ref.key.residue_name)
             except ValueError:
                 reason = "no_common_side_chain_heavy_atoms"
     skip = None
@@ -146,6 +146,8 @@ def _compare_residue(
         experimental_method=comparison.experimental_method,
         resolution_angstrom=comparison.resolution_angstrom,
         aligned_ca_count=alignment.aligned_ca_count,
+        paired_ca_count=alignment.paired_ca_count,
+        fit_ca_fraction=alignment.fit_ca_fraction,
         global_ca_rmsd_angstrom=alignment.global_ca_rmsd_angstrom,
         comparison_release_date=comparison.release_date,
         comparison_polymer_entity_id=comparison.polymer_entity_id,

@@ -92,7 +92,8 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     targets = rcsb.search_uniprot(uniprot_id, force=settings.force_redownload)
     if settings.include_reference_entry:
         targets.append(ComparisonTarget(pdb_id=settings.pdb_id, chain_id=settings.chain_id))
-    targets = _dedupe_targets(targets)
+    excluded_entry = None if settings.include_reference_entry else settings.pdb_id
+    targets = _dedupe_targets(targets, excluded_entry)
 
     comparisons = []
     skipped_comparisons: list[SkippedComparison] = []
@@ -152,7 +153,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
             skipped_comparisons.append(SkippedComparison(
                 pdb_id=settings.pdb_id, stage="mmseqs2", reason="search_failed", details=str(exc)))
         else:
-            additional = [hit for hit in _dedupe_targets(hits) if (hit.pdb_id, hit.chain_id) not in known]
+            additional = [hit for hit in _dedupe_targets(hits, excluded_entry) if (hit.pdb_id, hit.chain_id) not in known]
             collect_experimental(additional)
             targets.extend(additional)
 
@@ -378,7 +379,8 @@ def _analyse_target(
                         reason="poor_global_alignment",
                         details=(
                             f"global C-alpha RMSD {alignment.global_ca_rmsd_angstrom:.4f} A "
-                            f"exceeds cutoff {settings.alignment_rmsd_cutoff:.4f} A"
+                            f"exceeds cutoff {settings.alignment_rmsd_cutoff:.4f} A; "
+                            f"fit used {alignment.aligned_ca_count}/{alignment.paired_ca_count} paired C-alpha atoms"
                         ),
                     )
                 )
@@ -407,12 +409,12 @@ def _analyse_target(
     return {"sequence_reports": reports, "eligible": eligible, "comparisons": comparisons, "skipped_residues": skipped_residues, "skipped_comparisons": skipped_comparisons, "alignments": alignments}
 
 
-def _dedupe_targets(targets: list[ComparisonTarget]) -> list[ComparisonTarget]:
+def _dedupe_targets(targets: list[ComparisonTarget], excluded_entry: str | None = None) -> list[ComparisonTarget]:
     seen = set()
     result = []
     for target in sorted(targets, key=lambda t: (t.pdb_id, t.chain_id, t.entity_id or "")):
         key = (target.pdb_id.upper(), target.chain_id)
-        if key in seen:
+        if key[0] == excluded_entry or key in seen:
             continue
         seen.add(key)
         result.append(target)

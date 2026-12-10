@@ -97,5 +97,17 @@ def test_aromatic_swaps_must_be_coupled_and_local_score_is_independent_of_mask()
     atoms["CE1"], atoms["CE2"] = atoms["CE2"], atoms["CE1"]
     [row], _ = compare(ref, mobile, local=True)
     assert not row.backbone_masked and row.backbone_mask_cutoff_angstrom is None
-    assert row.side_chain_rmsd_angstrom == 2
+    assert row.side_chain_rmsd_angstrom == 0
     assert row.sidechain_rmsd_backbone_relative_angstrom == pytest.approx(0, abs=1e-12)
+
+
+def test_global_score_handles_aspartate_swaps_without_removing_real_displacement():
+    ref = residue()
+    mobile = ref.model_copy(deep=True)
+    atoms = mobile.side_chain_heavy_atoms
+    atoms["OD1"], atoms["OD2"] = atoms["OD2"], atoms["OD1"]
+    [row], _ = compare(ref, mobile)
+    assert row.side_chain_rmsd_angstrom == 0
+    atoms["CB"][2] += 1
+    [row], _ = compare(ref, mobile)
+    assert row.side_chain_rmsd_angstrom == pytest.approx(1 / np.sqrt(3))

@@ -73,7 +73,7 @@ flexres analyse \
   --output results/8C1D_A_biopython
 ```
 
-Exactly one analysis selection is required: `--all-residues`, or the complete ligand specification `--ligand-name`, `--ligand-chain`, and `--ligand-residue`.
+Use `--all-residues` alone or select a ligand with `--ligand-name`, `--ligand-chain`, and `--ligand-residue`. Ligand selectors, including `--ligand-insertion-code`, require pocket mode. `--output-format` must include at least one of `csv` and `json`.
 
 ## Method
 
@@ -91,11 +91,13 @@ For each comparison chain and model, the comparison chain is globally aligned to
 - `backbone_rmsd_angstrom`: RMSD over N, CA, C, and O without a second residue-level superposition.
 - `side_chain_rmsd_angstrom`: RMSD over corresponding side-chain heavy atoms without a second residue-level superposition. This is the primary ranked metric.
 
-Comparison chains with global C-alpha alignment RMSD above `--alignment-rmsd-cutoff` are skipped and reported in `skipped_comparisons.csv`; the default cutoff is 3.0 angstroms.
+All three backends apply `--alignment-rmsd-cutoff` to the RMSD of **all reliably paired, amino-acid-matched Cα atoms after the final chain transform**, including atoms omitted during fit refinement. This score covers the whole mapped overlap, including in pocket mode. Values above the cutoff (default 3.0 Å) exclude the comparison and are reported in `skipped_comparisons.csv`. The backends can produce different transforms.
+
+`paired_ca_count` gives the number of pairs scored, `aligned_ca_count` gives the number used in the final fit, and `fit_ca_fraction` is their ratio (fitted / scored). For refined fits, the alignment record in `analysis.json` also gives the retained-pair RMSD. Earlier versions applied the retained-pair RMSD to the cutoff for Biopython and PyMOL, which could admit chains with large displacements outside the fitted core.
 
 Missing residues or atoms are not imputed and are not assigned zero. They are reported in `skipped_residues.csv`.
 
-Multiple mapped chains from the same PDB entry are reported separately because they are separate experimental observations. Only coordinate model 1 is analysed for each chain.
+Multiple mapped chains from the same PDB entry are reported separately because they are separate experimental observations. The default `--include-reference-entry` allows other eligible chains of the reference PDB entry. The reference chain itself is skipped. `--exclude-reference-entry` removes every chain of that entry from both UniProt and MMseqs2 discovery. Only coordinate model 1 is analysed for each chain.
 
 ## Optional AlphaFold fallback
 
@@ -145,7 +147,7 @@ Flexres uses RCSB for mmCIF downloads and UniProt-to-PDB search, and PDBe/SIFTS-
 
 ## Residue-level backbone masking
 
-The default global side-chain RMSD measures same-named heavy atoms after fitting the comparison chain. Translation or rotation of a residue’s backbone can therefore raise its score even when the side chain moves rigidly with it. Two independent options help interpret that displacement.
+The default global side-chain RMSD measures corresponding heavy atoms after fitting the comparison chain. Both global and backbone-relative scores allow chemically equivalent label swaps in Arg, Asp, Glu, Leu, Val, Phe and Tyr. The two aromatic ring branches swap together. For partial side chains, atom coverage is maximized before RMSD is minimized. A label swap alone gives zero displacement for identical geometry; earlier same-name global scores can therefore rank some residues higher. Translation or rotation of a residue’s backbone can therefore raise its score even when the side chain moves rigidly with it. Two independent options help interpret that displacement.
 
 ```bash
 flexres analyse --pdb 8C1D --chain A --all-residues --output results/8C1D_masked \
@@ -155,7 +157,7 @@ flexres analyse --pdb 8C1D --chain A --all-residues --output results/8C1D_masked
 
 - `--alignment-rmsd-cutoff` applies first to the whole-chain fit. Its default is 3.0 Å.
 - `--backbone-mask-cutoff` is disabled by default. For a chain that passes the global cutoff, FlexRes measures RMSD over N, CA, C and O in the globally aligned coordinates. An observation is masked only when its full-precision backbone RMSD **exceeds** the supplied cutoff. Equality passes. Other observations of the same residue and other residues in the chain are evaluated independently.
-- `--backbone-relative-sidechain-rmsd` optionally fits each comparison residue’s N, CA and C onto the corresponding reference atoms by a proper rigid-body transform. It applies the transform to that residue’s side-chain heavy atoms. The local score accommodates equivalent atom names in Arg, Asp, Glu, Leu, Val, Phe and Tyr, including coupled ring swaps. For partial side chains it maximizes the number of matching atoms before minimizing RMSD. Missing or collinear fit atoms, or no corresponding side-chain atoms, leave the local score empty. This option works with or without masking.
+- `--backbone-relative-sidechain-rmsd` optionally fits each comparison residue’s N, CA and C onto the corresponding reference atoms by a proper rigid-body transform. It applies the transform to that residue’s side-chain heavy atoms. Missing or collinear fit atoms, or no corresponding side-chain atoms, leave the local score empty. This option works with or without masking.
 
 Raw experimental and prediction files retain masked observations. `sidechain_rmsd_global_angstrom` duplicates the original `side_chain_rmsd_angstrom`; the optional local measurement is `sidechain_rmsd_backbone_relative_angstrom`. Status, reason and threshold appear alongside the measurements. With masking enabled, a complete backbone can contribute to a region even when the side chain cannot be scored. Such a row has an empty global side-chain score and is excluded from both rankings.
 

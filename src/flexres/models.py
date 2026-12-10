@@ -60,6 +60,8 @@ class AlignmentResult(FlexresModel):
     translation: list[float]
     global_ca_rmsd_angstrom: float
     aligned_ca_count: int
+    paired_ca_count: int | None = None
+    fit_ca_fraction: float | None = None
     alignment_rmsd_after_outlier_rejection: float | None = None
     aligned_atom_count_after_outlier_rejection: int | None = None
     alignment_cycles: int | None = None
@@ -86,6 +88,8 @@ class ResidueComparison(FlexresModel):
     experimental_method: str | None = None
     resolution_angstrom: float | None = None
     aligned_ca_count: int
+    paired_ca_count: int | None = None
+    fit_ca_fraction: float | None = None
     global_ca_rmsd_angstrom: float
     comparison_release_date: str | None = None
     comparison_polymer_entity_id: str | None = None

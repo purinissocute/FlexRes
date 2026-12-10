@@ -24,19 +24,6 @@ def backbone_rmsd(reference_atoms: dict[str, list[float]], comparison_atoms: dic
     return float(np.sqrt(sum(diffs) / len(BACKBONE_ATOMS)))
 
 
-def side_chain_rmsd(reference_atoms: dict[str, list[float]], comparison_atoms: dict[str, list[float]]) -> float:
-    """Side-chain heavy-atom RMSD after global chain alignment."""
-    common_atoms = sorted(set(reference_atoms) & set(comparison_atoms))
-    if not common_atoms:
-        raise ValueError("no common side-chain heavy atoms")
-    diffs = []
-    for atom in common_atoms:
-        ref = np.asarray(reference_atoms[atom], dtype=float)
-        comp = np.asarray(comparison_atoms[atom], dtype=float)
-        diffs.append(float(np.sum((comp - ref) ** 2)))
-    return float(np.sqrt(sum(diffs) / len(common_atoms)))
-
-
 def missing_backbone_atoms(atom_values: object) -> list[str]:
     return [name for name in BACKBONE_ATOMS if getattr(atom_values, name.lower()) is None]
 
@@ -54,6 +41,27 @@ _EQUIVALENT_PAIRS = {
 }
 
 
+def side_chain_rmsd(reference_atoms: dict, comparison_atoms: dict, residue_name: str = "") -> float:
+    """Score side chains in the supplied frame, allowing chemically equivalent labels."""
+    permutations = [comparison_atoms]
+    swaps = _EQUIVALENT_PAIRS.get(residue_name, ())
+    if swaps:
+        rename = dict(swaps)
+        rename.update((b, a) for a, b in swaps)
+        permutations.append({rename.get(name, name): coord for name, coord in comparison_atoms.items()})
+    scores = []
+    for atoms in permutations:
+        names = sorted(reference_atoms.keys() & atoms.keys())
+        if names:
+            target = np.asarray([reference_atoms[n] for n in names], dtype=float)
+            mobile = np.asarray([atoms[n] for n in names], dtype=float)
+            delta = mobile - target
+            scores.append((-len(names), float(np.sqrt(np.mean(np.sum(delta ** 2, axis=1))))))
+    if not scores:
+        raise ValueError("no common side-chain heavy atoms")
+    return min(scores)[1]
+
+
 def backbone_relative_side_chain_rmsd(reference: ResidueObservation, comparison: ResidueObservation) -> float | None:
     """Fit mobile N, CA and C locally, then score corresponding heavy side-chain atoms."""
     frames = []
@@ -68,14 +76,7 @@ def backbone_relative_side_chain_rmsd(reference: ResidueObservation, comparison:
     rotation, translation, _ = kabsch(*frames)
     mobile = {name: np.asarray(coord) @ rotation + translation
               for name, coord in comparison.side_chain_heavy_atoms.items() if name not in {"OXT", "OT1", "OT2"}}
-    ref = reference.side_chain_heavy_atoms
-    permutations = [mobile]
-    pairs = _EQUIVALENT_PAIRS.get(reference.key.residue_name, ())
-    if pairs:
-        rename = dict(pairs)
-        rename.update((b, a) for a, b in pairs)
-        permutations.append({rename.get(name, name): xyz for name, xyz in mobile.items()})
-    # For incomplete side chains prefer maximum atom coverage before comparing RMSDs.
-    scores = [(-len(ref.keys() & atoms.keys()), side_chain_rmsd(ref, atoms))
-              for atoms in permutations if ref.keys() & atoms.keys()]
-    return min(scores)[1] if scores else None
+    try:
+        return side_chain_rmsd(reference.side_chain_heavy_atoms, mobile, reference.key.residue_name)
+    except ValueError:
+        return None

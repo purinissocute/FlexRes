@@ -13,7 +13,7 @@ from flexres.models import AnalysisSettings, ComparisonTarget
 from flexres.pipeline import run_analysis
 
 
-def structure(path, sequence="AAAAAA", chains=("A",), models=1):
+def structure(path, sequence="AAAAAA", chains=("A",), models=1, observed=5):
     # Position six is deposited but has no coordinates.
     fields = ("group_PDB id type_symbol label_atom_id label_alt_id label_comp_id "
               "label_asym_id label_entity_id label_seq_id pdbx_PDB_ins_code "
@@ -24,7 +24,7 @@ def structure(path, sequence="AAAAAA", chains=("A",), models=1):
              "loop_", *["_atom_site." + field for field in fields]]
     for model in range(1, models + 1):
         for chain in chains:
-            for i in range(1, 6):
+            for i in range(1, observed + 1):
                 for j, atom in enumerate(("N", "CA", "C", "O", "CB")):
                     residue = "VAL" if sequence[i-1:i] == "V" else "ALA"
                     lines.append(f"ATOM {len(lines)} {atom[0]} {atom} . {residue} {chain} 1 {i} ? "
@@ -245,3 +245,67 @@ def test_masked_rankings_and_global_filter(tmp_path, monkeypatch):
     assert [s["chain"] for s in rejected["skipped_comparisons"] if s["reason"] == "poor_global_alignment"] == ["A"]
     assert {r["comparison_chain"] for r in rejected["residue_comparisons"]} == {"B"}
     assert rejected["backbone_rearranged_regions"] == []
+
+
+def mock_chain_mapping(monkeypatch, sequence):
+    monkeypatch.setattr(SIFTSClient, "chain_uniprot_accessions", lambda *a, **kw: {"P1"})
+    monkeypatch.setattr(SIFTSClient, "polymer_position_map",
+                        lambda *a, **kw: {i: i for i in range(1, len(sequence) + 1)})
+    monkeypatch.setattr(UniProtClient, "canonical_sequence", lambda *a, **kw: sequence)
+
+
+@pytest.mark.parametrize("include", [True, False])
+def test_reference_entry_from_both_searches(tmp_path, monkeypatch, include):
+    cache = CacheManager(tmp_path / "cache")
+    sequence = "A" * 30
+    structure(cache.structure_path("REF1"), sequence, chains=("A", "B", "C"))
+    structure(cache.structure_path("EXP1"), sequence)
+    mock_chain_mapping(monkeypatch, sequence)
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: [
+        ComparisonTarget(pdb_id="REF1", chain_id="B"), ComparisonTarget(pdb_id="EXP1", chain_id="A")])
+    monkeypatch.setattr(RCSBClient, "search_sequence", lambda *a, **kw: [ComparisonTarget(pdb_id="REF1", chain_id="C")])
+    monkeypatch.setattr(AlphaFoldDB, "discover", lambda *a: [])
+    result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root, output_dir=tmp_path,
+        all_residues=True, alignment_backend="kabsch", alphafold_fallback=True, include_reference_entry=include))
+    ids = {(r["comparison_pdb_id"], r["comparison_chain"]) for r in result["residue_comparisons"]}
+    expected = {("EXP1", "A")}
+    if include:
+        expected.update({("REF1", "B"), ("REF1", "C")})
+    assert ids == expected
+    assert result["comparison_summary"]["eligible_additional_experimental_entries"] == 1
+
+
+@pytest.mark.parametrize("backend", ["pymol", "biopython", "kabsch"])
+def test_cutoff_uses_all_pairs_after_final_fit(tmp_path, monkeypatch, backend):
+    if backend == "pymol" and not shutil.which("pymol"):
+        pytest.skip("PyMOL executable unavailable")
+    sequence = "A" * 100
+    cache = CacheManager(tmp_path / "cache")
+    structure(cache.structure_path("REF1"), sequence, observed=100)
+    path = structure(cache.structure_path("EXP1"), sequence, observed=100)
+    lines = []
+    for line in path.read_text().splitlines():
+        if line.startswith("ATOM"):
+            fields = line.split()
+            # All coordinates translate; five residues also move 20 angstroms relative to the core.
+            fields[10] = str(float(fields[10]) + 10 + (20 if int(fields[8]) > 95 else 0))
+            line = " ".join(fields)
+        lines.append(line)
+    path.write_text("\n".join(lines) + "\n")
+    mock_chain_mapping(monkeypatch, sequence)
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: [ComparisonTarget(pdb_id="EXP1", chain_id="A")])
+    settings = AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root, output_dir=tmp_path,
+                                all_residues=True, alignment_backend=backend, alignment_rmsd_cutoff=10)
+    result = run_analysis(settings)
+    alignment, = result["alignments"]
+    rows = result["residue_comparisons"]
+    assert len(rows) == alignment["paired_ca_count"] == 100
+    measured = (sum(row["ca_displacement_angstrom"] ** 2 for row in rows) / len(rows)) ** 0.5
+    assert alignment["global_ca_rmsd_angstrom"] == pytest.approx(measured, abs=0.001)
+    assert alignment["fit_ca_fraction"] == alignment["aligned_ca_count"] / 100
+    if backend != "kabsch":
+        assert alignment["aligned_ca_count"] < 100
+        assert alignment["alignment_rmsd_after_outlier_rejection"] < 0.01
+    result = run_analysis(settings.model_copy(update={"alignment_rmsd_cutoff": 3.0}))
+    assert not result["residue_comparisons"]
+    assert any(s["reason"] == "poor_global_alignment" for s in result["skipped_comparisons"])
