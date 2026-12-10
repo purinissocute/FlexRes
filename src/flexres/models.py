@@ -130,7 +130,7 @@ class AnalysisSettings(FlexresModel):
     ligand_chain: str | None = None
     ligand_residue: int | None = None
     ligand_insertion_code: str = ""
-    pocket_radius: float = 5.0
+    pocket_radius: float = Field(default=5.0, ge=0, allow_inf_nan=False)
     include_reference_entry: bool = True
     cache_dir: Path | None = None
     force_redownload: bool = False
@@ -139,7 +139,7 @@ class AnalysisSettings(FlexresModel):
     pymol_executable: str = "pymol"
     backbone_mask_cutoff: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     backbone_relative_sidechain_rmsd: bool = False
-    alignment_rmsd_cutoff: float = 3.0
+    alignment_rmsd_cutoff: float = Field(default=3.0, ge=0, allow_inf_nan=False)
     output_formats: set[str] = Field(default_factory=lambda: {"csv", "json"})
     exclude_mutations: bool = True
     alphafold_fallback: bool = False

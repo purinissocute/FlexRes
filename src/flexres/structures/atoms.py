@@ -9,6 +9,7 @@ from typing import Iterable
 import numpy as np
 
 BACKBONE_ATOMS = ("N", "CA", "C", "O")
+TERMINAL_OXYGENS = frozenset({"OXT", "OT1", "OT2"})
 AA3 = {
     "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS",
     "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL", "SEC", "PYL", "MSE",
@@ -48,8 +49,9 @@ def clean_gemmi_text(value: object) -> str:
 
 def is_hydrogen(atom: object) -> bool:
     element = getattr(getattr(atom, "element", None), "name", "")
-    name = getattr(atom, "name", "").strip()
-    return element == "H" or name.startswith("H")
+    if element:
+        return element.upper() in {"H", "D", "T"}
+    return atom.name.strip().lstrip("0123456789").upper().startswith(("H", "D"))
 
 
 def is_amino_acid(residue: object) -> bool:

@@ -27,3 +27,25 @@ def test_invalid_analysis_options_fail_before_retrieval(monkeypatch, tmp_path, s
     result = CliRunner().invoke(cli.app, ["analyse", "--pdb", "1ABC", "--chain", "A", "--output", str(tmp_path),
                                           "--all-residues", selector, value])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("field", ["pocket_radius", "alignment_rmsd_cutoff"])
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "-inf", "0"])
+def test_finite_nonnegative_distances(monkeypatch, tmp_path, field, value):
+    from typer.testing import CliRunner
+    from pydantic import ValidationError
+    from flexres import cli
+    from flexres.models import AnalysisSettings
+
+    kwargs = dict(pdb_id="1ABC", chain_id="A", output_dir=tmp_path, all_residues=True)
+    calls = []
+    monkeypatch.setattr(cli, "run_analysis", calls.append)
+    result = CliRunner().invoke(cli.app, ["analyse", "--pdb", "1ABC", "--chain", "A",
+        "--output", str(tmp_path), "--all-residues", "--" + field.replace("_", "-"), value])
+    if value == "0":
+        assert result.exit_code == 0 and getattr(calls[0], field) == 0
+        assert getattr(AnalysisSettings(**kwargs, **{field: 0}), field) == 0
+    else:
+        assert result.exit_code == 2 and not calls
+        with pytest.raises(ValidationError):
+            AnalysisSettings(**kwargs, **{field: float(value)})

@@ -6,7 +6,7 @@ import numpy as np
 
 from flexres.analysis.alignment import kabsch
 from flexres.models import ResidueObservation
-from flexres.structures.atoms import BACKBONE_ATOMS
+from flexres.structures.atoms import BACKBONE_ATOMS, TERMINAL_OXYGENS
 
 
 def ca_displacement(reference_ca: list[float], comparison_ca: list[float]) -> float:
@@ -51,7 +51,7 @@ def side_chain_rmsd(reference_atoms: dict, comparison_atoms: dict, residue_name:
         permutations.append({rename.get(name, name): coord for name, coord in comparison_atoms.items()})
     scores = []
     for atoms in permutations:
-        names = sorted(reference_atoms.keys() & atoms.keys())
+        names = sorted((reference_atoms.keys() & atoms.keys()) - TERMINAL_OXYGENS)
         if names:
             target = np.asarray([reference_atoms[n] for n in names], dtype=float)
             mobile = np.asarray([atoms[n] for n in names], dtype=float)
@@ -75,7 +75,7 @@ def backbone_relative_side_chain_rmsd(reference: ResidueObservation, comparison:
         frames.append(frame)
     rotation, translation, _ = kabsch(*frames)
     mobile = {name: np.asarray(coord) @ rotation + translation
-              for name, coord in comparison.side_chain_heavy_atoms.items() if name not in {"OXT", "OT1", "OT2"}}
+              for name, coord in comparison.side_chain_heavy_atoms.items()}
     try:
         return side_chain_rmsd(reference.side_chain_heavy_atoms, mobile, reference.key.residue_name)
     except ValueError:

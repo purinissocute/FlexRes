@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +15,12 @@ from flexres.pipeline import run_analysis
 
 app = typer.Typer(help="Identify residues with experimentally observed side-chain conformational variation.")
 console = Console()
+
+
+def _finite_distance(value: float) -> float:
+    if not isfinite(value):
+        raise typer.BadParameter("distance must be finite")
+    return value
 
 
 @app.callback()
@@ -31,14 +38,14 @@ def analyse(
     ligand_chain: str | None = typer.Option(None, "--ligand-chain", help="Reference ligand chain ID."),
     ligand_residue: int | None = typer.Option(None, "--ligand-residue", help="Reference ligand residue number."),
     ligand_insertion_code: str | None = typer.Option(None, "--ligand-insertion-code", help="Reference ligand insertion code."),
-    pocket_radius: float = typer.Option(5.0, "--pocket-radius", help="Pocket heavy-atom radius in angstroms."),
+    pocket_radius: float = typer.Option(5.0, "--pocket-radius", min=0.0, callback=_finite_distance, help="Pocket heavy-atom radius in angstroms."),
     include_reference_entry: bool = typer.Option(True, "--include-reference-entry/--exclude-reference-entry"),
     cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache directory."),
     force_redownload: bool = typer.Option(False, "--force-redownload", help="Ignore cached API responses and mmCIF files."),
     max_workers: int = typer.Option(4, "--max-workers", min=1),
     alignment_backend: Literal["pymol", "kabsch", "biopython"] = typer.Option("pymol", "--alignment-backend", help="Structural alignment backend."),
     pymol_executable: str = typer.Option("pymol", "--pymol-executable", help="PyMOL executable path when using --alignment-backend pymol."),
-    alignment_rmsd_cutoff: float = typer.Option(3.0, "--alignment-rmsd-cutoff", help="Skip comparison chains with global C-alpha alignment RMSD above this value."),
+    alignment_rmsd_cutoff: float = typer.Option(3.0, "--alignment-rmsd-cutoff", min=0.0, callback=_finite_distance, help="Skip comparison chains with global C-alpha alignment RMSD above this value."),
     backbone_mask_cutoff: float | None = typer.Option(None, "--backbone-mask-cutoff", min=0.0,
         help="Mask residue observations above this backbone RMSD (angstroms)."),
     backbone_relative_sidechain_rmsd: bool = typer.Option(False, "--backbone-relative-sidechain-rmsd",

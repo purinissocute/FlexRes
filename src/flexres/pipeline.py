@@ -16,7 +16,7 @@ from flexres.api.rcsb import RCSBClient, validate_pdb_id
 from flexres.api.sifts import SIFTSClient
 from flexres.api.uniprot import UniProtClient
 from flexres.cache.manager import CacheManager
-from flexres.exceptions import AlignmentError, FlexresError
+from flexres.exceptions import AlignmentError, FlexresError, UnderdeterminedAlignmentError
 from flexres.mapping.reference import reference_uniprot, validate_reference_chain
 from flexres.mapping.sequence import canonical_mismatch_positions, complete_position_map, mapped_letters
 from flexres.models import AnalysisSettings, ComparisonTarget, SkippedComparison, SkippedResidue
@@ -338,7 +338,6 @@ def _analyse_target(
             reports.append(report)
             if not shared or not comp.residues:
                 raise ValueError("no reliably mapped protein residues in common")
-            eligible = True
             mutated_residues = differences.copy()
             if settings.exclude_mutations:
                 mutated_residues.update(canonical_mismatch_positions(comp, canonical_sequence, limit=len(canonical_sequence)))
@@ -385,6 +384,7 @@ def _analyse_target(
                     )
                 )
                 continue
+            eligible = True
             rows, skips = compare_residues(reference, aligned, alignment, residue_numbers, pocket_distances,
                                            mutated_residues, mask_cutoff=settings.backbone_mask_cutoff,
                                            local_rmsd=settings.backbone_relative_sidechain_rmsd)
@@ -403,7 +403,8 @@ def _analyse_target(
             skipped_residues.extend(skips)
             alignments.append({"pdb_id": target.pdb_id, "chain": target.chain_id, "model": model_id, **alignment.model_dump(), **provenance})
         except AlignmentError as exc:
-            skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, model=model_id, chain=target.chain_id, stage="alignment", reason="alignment_failed", details=str(exc)))
+            reason = "underdetermined_alignment" if isinstance(exc, UnderdeterminedAlignmentError) else "alignment_failed"
+            skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, model=model_id, chain=target.chain_id, stage="alignment", reason=reason, details=str(exc)))
         except Exception as exc:  # noqa: BLE001
             skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, model=model_id, chain=target.chain_id, stage="comparison", reason="unsupported_structure", details=str(exc)))
     return {"sequence_reports": reports, "eligible": eligible, "comparisons": comparisons, "skipped_residues": skipped_residues, "skipped_comparisons": skipped_comparisons, "alignments": alignments}

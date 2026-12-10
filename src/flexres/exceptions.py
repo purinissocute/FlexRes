@@ -41,3 +41,7 @@ class StructureParseError(FlexresError):
 
 class AlignmentError(FlexresError):
     """A structural alignment failed."""
+
+
+class UnderdeterminedAlignmentError(AlignmentError):
+    """The paired C-alpha coordinates cannot determine a rigid orientation."""

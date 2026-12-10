@@ -8,7 +8,7 @@ import gemmi
 
 from flexres.exceptions import LigandNotFoundError, StructureParseError
 from flexres.models import AtomCoordinates, ChainObservation, ResidueKey, ResidueObservation
-from flexres.structures.atoms import BACKBONE_ATOMS, choose_altloc_atoms, clean_gemmi_text, coord_list, is_amino_acid, is_hydrogen
+from flexres.structures.atoms import BACKBONE_ATOMS, TERMINAL_OXYGENS, choose_altloc_atoms, clean_gemmi_text, coord_list, is_amino_acid, is_hydrogen
 from flexres.structures.chains import chain_is_protein, get_chain, get_model
 
 
@@ -70,7 +70,7 @@ def parse_chain_observation(
         side_chain = {
             name: coord_list(atom)
             for name, atom in chosen.items()
-            if name not in BACKBONE_ATOMS and not is_hydrogen(atom)
+            if name not in BACKBONE_ATOMS and name not in TERMINAL_OXYGENS and not is_hydrogen(atom)
         }
         key = ResidueKey(
             pdb_id=pdb_id.upper(),
@@ -114,7 +114,11 @@ def find_ligand_heavy_atoms(
     for chain in model:
         for residue in chain:
             name = str(getattr(residue, "name", "")).strip().upper()
-            if is_amino_acid(residue) or name in {"HOH", "WAT"}:
+            if residue.entity_type in (gemmi.EntityType.Polymer, gemmi.EntityType.Water) or residue.is_water():
+                continue
+            if residue.entity_type == gemmi.EntityType.Unknown and (
+                residue.label_seq is not None or (is_amino_acid(residue) and residue.het_flag != "H")
+            ):
                 continue
             resno, icode = residue_number_and_icode(residue)
             chosen, _ = choose_altloc_atoms(list(residue))
@@ -126,7 +130,7 @@ def find_ligand_heavy_atoms(
         if name == ligand_name.upper()
         and cid == chain_id
         and resno == ligand_residue
-        and (insertion_code == "" or icode == insertion_code)
+        and icode == insertion_code
     ]
     if len(matches) == 1:
         return matches[0]

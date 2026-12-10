@@ -309,3 +309,92 @@ def test_cutoff_uses_all_pairs_after_final_fit(tmp_path, monkeypatch, backend):
     result = run_analysis(settings.model_copy(update={"alignment_rmsd_cutoff": 3.0}))
     assert not result["residue_comparisons"]
     assert any(s["reason"] == "poor_global_alignment" for s in result["skipped_comparisons"])
+
+
+def test_failed_alignments_do_not_suppress_predictions(tmp_path, monkeypatch):
+    cache = CacheManager(tmp_path / "cache")
+    for pdb in ("REF1", "GOOD", "POOR", "TINY"):
+        path = structure(cache.structure_path(pdb), observed=2 if pdb == "TINY" else 5)
+        if pdb == "POOR":
+            lines = []
+            for line in path.read_text().splitlines():
+                if line.startswith("ATOM") and line.split()[8] == "5":
+                    fields = line.split()
+                    fields[10] = str(float(fields[10]) + 30)
+                    line = " ".join(fields)
+                lines.append(line)
+            path.write_text("\n".join(lines))
+    mock_chain_mapping(monkeypatch, "AAAAAA")
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: [
+        ComparisonTarget(pdb_id=p, chain_id="A") for p in ("POOR", "GOOD", "TINY")])
+    discover = Mock(return_value=[])
+    monkeypatch.setattr(AlphaFoldDB, "discover", discover)
+    result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root, output_dir=tmp_path,
+        all_residues=True, alignment_backend="kabsch", alphafold_fallback=True, alphafold_threshold=1))
+    assert result["comparison_summary"]["eligible_additional_experimental_entries"] == 1
+    assert result["fallback_activated"]
+    discover.assert_called_once()
+    reasons = {s["pdb_id"]: s["reason"] for s in result["skipped_comparisons"]}
+    assert reasons["POOR"] == "poor_global_alignment"
+    assert reasons["TINY"] == "underdetermined_alignment"
+
+
+def test_terminal_oxygens_and_free_amino_acid_ligands(tmp_path):
+    from flexres.structures.parser import parse_chain_observation, find_ligand_heavy_atoms
+    from flexres.exceptions import LigandNotFoundError
+
+    path = structure(tmp_path / "test.cif")
+    text = path.read_text().replace("_entry.id test", """_entry.id test
+loop_
+_entity.id
+_entity.type
+1 polymer
+2 non-polymer
+loop_
+_struct_asym.id
+_struct_asym.entity_id
+A 1
+X 2
+Y 2""")
+    lines = [line.replace("ALA", "GLY") if line.startswith("ATOM") and line.split()[8] == "5"
+             else line for line in text.splitlines()
+             if not (line.startswith("ATOM") and line.split()[8] == "5" and line.split()[3] == "CB")]
+    for atom in ("OXT", "OT1", "OT2"):
+        lines.append(f"ATOM {len(lines)} O {atom} . GLY A 1 5 ? 4 5 6 1 20 5 A 1")
+    for asym, icode, x in [("X", "?", 4), ("Y", "A", 8)]:
+        for element, atom in [("C", "CA"), ("D", "D1"), ("H", "H1"), ("Hg", "HG"), ("Hf", "HF"), ("Ho", "HO")]:
+            lines.append(f"HETATM {len(lines)} {element} {atom} . GLU {asym} 2 . {icode} {x} 2 3 1 20 401 A 1")
+    path.write_text("\n".join(lines) + "\n")
+    obs = parse_chain_observation(path, "TEST", "A", "P1", {(5, ""): ("P1", 5)})
+    assert obs.residues[5].side_chain_heavy_atoms == {}
+    assert len(obs.residues[5].all_heavy_atoms) == 7
+    assert find_ligand_heavy_atoms(path, "A", "GLU", 401) == [[4, 2, 3]] * 4
+    assert find_ligand_heavy_atoms(path, "A", "GLU", 401, "A") == [[8, 2, 3]] * 4
+    with pytest.raises(LigandNotFoundError):
+        find_ligand_heavy_atoms(path, "A", "ALA", 1)
+
+
+def test_pymol_missing_selection_keys_and_modified_polymer(tmp_path):
+    if not shutil.which("pymol"):
+        pytest.skip("PyMOL executable unavailable")
+    from flexres.analysis.alignment import align_chain_pymol
+    from flexres.exceptions import UnderdeterminedAlignmentError
+    from flexres.structures.parser import read_structure
+
+    path = structure(tmp_path / "test.cif")
+    lines = [line.replace("ATOM", "HETATM", 1).replace("ALA", "MSE")
+             if line.startswith("ATOM") and line.split()[8] == "3" else line for line in path.read_text().splitlines()]
+    lines.append("HETATM 999 Ca CA . CA X 2 . ? 100 2 3 1 90 401 A 1")
+    lines.append("HETATM 1000 C CA . LIG Y 3 . ? 400 2 3 1 90 402 A 1")
+    path.write_text("\n".join(lines) + "\n")
+    model, alignment = align_chain_pymol(path, path, "A", "A", read_structure,
+        fit_residues=(["1", "404", "2", "3", "4", "5", "401", "402"], ["1", "2", "405", "3", "4", "5", "401", "402"]))
+    assert alignment.paired_ca_count == 4
+    assert alignment.global_ca_rmsd_angstrom == pytest.approx(0, abs=1e-5)
+    assert "MSE" in {res.name for res in model[0]["A"]}
+    assert not {"CA", "LIG"}.intersection(res.name for res in model[0]["A"])
+    with pytest.raises(UnderdeterminedAlignmentError):
+        align_chain_pymol(path, path, "A", "A", read_structure, fit_residues=(["401", "1", "2"], ["401", "1", "2"]))
+    tiny = structure(tmp_path / "tiny.cif", observed=2)
+    with pytest.raises(UnderdeterminedAlignmentError):
+        align_chain_pymol(tiny, tiny, "A", "A", read_structure)

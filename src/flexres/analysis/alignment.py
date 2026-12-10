@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from flexres.exceptions import AlignmentError
+from flexres.exceptions import AlignmentError, UnderdeterminedAlignmentError
 from flexres.models import AlignmentResult, ChainObservation, ResidueObservation
 from flexres.structures.atoms import AA3_TO_1
 
@@ -35,6 +35,16 @@ def kabsch(mobile: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarr
     return rotation, translation, rmsd
 
 
+def _validate_chain_fit(mobile, target, stage: str) -> None:
+    count = len(mobile)
+    if count < 3:
+        raise UnderdeterminedAlignmentError(f"{stage}: {count} paired C-alpha atoms; at least three required")
+    for label, points in (("comparison", mobile), ("reference", target)):
+        points = np.asarray(points, dtype=float)
+        if np.linalg.matrix_rank(points - points[0]) < 2:
+            raise UnderdeterminedAlignmentError(f"{stage}: {label} C-alpha coordinates are collinear or coincident")
+
+
 def common_ca_arrays(reference: ChainObservation, comparison: ChainObservation) -> tuple[np.ndarray, np.ndarray, list[int]]:
     common = sorted(set(reference.residues) & set(comparison.residues))
     ref_coords: list[list[float]] = []
@@ -52,13 +62,14 @@ def common_ca_arrays(reference: ChainObservation, comparison: ChainObservation) 
         comp_coords.append(comp_ca)
         used.append(uniprot_resno)
     if not used:
-        raise AlignmentError("no common mapped C-alpha atoms")
+        raise UnderdeterminedAlignmentError("no common mapped C-alpha atoms")
     return np.asarray(ref_coords, dtype=float), np.asarray(comp_coords, dtype=float), used
 
 
 def align_chain_kabsch(reference: ChainObservation, comparison: ChainObservation) -> tuple[ChainObservation, AlignmentResult]:
     """Align comparison to reference using common mapped C-alpha atoms."""
     target, mobile, used = common_ca_arrays(reference, comparison)
+    _validate_chain_fit(mobile, target, "Kabsch fit")
     rotation, translation, rmsd = kabsch(mobile, target)
     transformed_residues = {
         resno: transform_residue(residue, rotation, translation)
@@ -94,11 +105,12 @@ def align_chain_biopython(
     candidate_pairs = _mapped_residue_pairs(reference, comparison)
     fit_pairs = _fit_pairs(candidate_pairs)
     if not fit_pairs:
-        raise AlignmentError("no same-residue C-alpha atoms after sequence alignment")
+        raise UnderdeterminedAlignmentError("no same-residue C-alpha atoms after sequence alignment")
 
     kept_indices = np.arange(len(fit_pairs))
     target_all = np.asarray([pair[0].atoms.ca for pair in fit_pairs], dtype=float)
     mobile_all = np.asarray([pair[1].atoms.ca for pair in fit_pairs], dtype=float)
+    _validate_chain_fit(mobile_all, target_all, "initial Biopython fit")
     rotation, translation, rmsd_before = _svd_fit(SVDSuperimposer, mobile_all, target_all)
     rmsd_after = rmsd_before
     cycles = 0
@@ -106,8 +118,9 @@ def align_chain_biopython(
         transformed = mobile_all[kept_indices] @ rotation + translation
         distances = np.linalg.norm(transformed - target_all[kept_indices], axis=1)
         next_indices = kept_indices[distances <= outlier_cutoff_angstrom]
-        if len(next_indices) < 3 or len(next_indices) == len(kept_indices):
+        if len(next_indices) == len(kept_indices):
             break
+        _validate_chain_fit(mobile_all[next_indices], target_all[next_indices], "Biopython outlier refinement")
         kept_indices = next_indices
         rotation, translation, rmsd_after = _svd_fit(
             SVDSuperimposer, mobile_all[kept_indices], target_all[kept_indices])
@@ -189,8 +202,7 @@ def _ca_distance_after_transform(ref: ResidueObservation, comp: ResidueObservati
 def mapped_fit_residues(reference: ChainObservation, comparison: ChainObservation) -> tuple[list[str], list[str]]:
     """Restrict PyMOL fitting to the reliably paired protein Cα atoms."""
     pairs = _fit_pairs(_mapped_residue_pairs(reference, comparison))
-    if not pairs:
-        raise AlignmentError("no matching mapped C-alpha atoms")
+    _validate_chain_fit([comp.atoms.ca for _, comp in pairs], [ref.atoms.ca for ref, _ in pairs], "initial PyMOL fit")
     def resi(residue):
         return f"{residue.key.residue_number}{residue.key.insertion_code}"
     return [resi(ref) for ref, _ in pairs], [resi(comp) for _, comp in pairs]
@@ -241,9 +253,14 @@ def align_chain_pymol(
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "").strip()
             raise AlignmentError(f"PyMOL alignment failed: {detail}")
-        if not aligned_path.exists() or not metrics_path.exists():
+        if not metrics_path.exists():
             raise AlignmentError("PyMOL did not produce aligned coordinates")
         metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        if "underdetermined" in metrics:
+            raise UnderdeterminedAlignmentError(metrics["underdetermined"])
+        if not aligned_path.exists():
+            raise AlignmentError("PyMOL did not produce aligned coordinates")
+        _validate_chain_fit(metrics["retained_mobile_ca"], metrics["retained_ref_ca"], "PyMOL outlier refinement")
         aligned = parse_aligned_comparison(aligned_path)
         result = AlignmentResult(
             rotation=np.eye(3).tolist(),
@@ -303,6 +320,7 @@ def _pymol_script(
     comparison_model: int = 1,
     fit_residues: tuple[list[str], list[str]] | None = None,
 ) -> str:
+    protein_sel = "(polymer.protein or resn MSE+SEC+PYL)"
     return f"""
 from __future__ import annotations
 
@@ -311,24 +329,43 @@ from pymol import cmd
 
 cmd.load({str(reference_path)!r}, "ref")
 cmd.load({str(comparison_path)!r}, "source_model")
-cmd.create("mobile", "source_model and polymer.protein", {comparison_model}, 1)
+cmd.create("mobile", "source_model and {protein_sel}", {comparison_model}, 1)
 cmd.delete("source_model")
-ref_fit = "ref and chain {reference_chain_id} and polymer.protein and name CA"
-mobile_fit = "mobile and chain {comparison_chain_id} and polymer.protein and name CA"
+ref_fit = "ref and chain {reference_chain_id} and {protein_sel} and name CA and elem C"
+mobile_fit = "mobile and chain {comparison_chain_id} and {protein_sel} and name CA and elem C"
 fit_residues = {fit_residues!r}
 # Select one CA per residue with the parser's occupancy/alternate-location priority.
-def select_ca(obj, selection, numbers):
+def underdetermined(message):
+    with open({str(metrics_path)!r}, "w", encoding="utf-8") as handle:
+        json.dump({{"underdetermined": message}}, handle)
+    cmd.quit()
+    raise SystemExit(0)
+
+def chosen_ca(selection):
     chosen = {{}}
     for atom in cmd.get_model(selection, state=1).atom:
         priority = (-atom.q, atom.alt != "", atom.alt != "A", atom.alt)
         if atom.resi not in chosen or priority < chosen[atom.resi][0]:
             chosen[atom.resi] = (priority, atom.index)
-    indices = [chosen[resi][1] for resi in (numbers if numbers is not None else chosen)]
-    cmd.select_list(obj + "_fit", obj, indices, mode="index")
-    return indices
+    return chosen
 
-ref_indices = select_ca("ref", ref_fit, fit_residues[0] if fit_residues else None)
-mobile_indices = select_ca("mobile", mobile_fit, fit_residues[1] if fit_residues else None)
+ref_chosen = chosen_ca(ref_fit)
+mobile_chosen = chosen_ca(mobile_fit)
+if fit_residues is None:
+    ref_indices = [index for _, index in ref_chosen.values()]
+    mobile_indices = [index for _, index in mobile_chosen.values()]
+else:
+    ref_ids, mobile_ids = fit_residues
+    if len(ref_ids) != len(mobile_ids):
+        raise ValueError("mismatched mapped C-alpha pair lists")
+    index_pairs = [(ref_chosen[r][1], mobile_chosen[m][1]) for r, m in zip(ref_ids, mobile_ids)
+                   if r in ref_chosen and m in mobile_chosen]
+    ref_indices = [r for r, _ in index_pairs]
+    mobile_indices = [m for _, m in index_pairs]
+if min(len(ref_indices), len(mobile_indices)) < 3:
+    underdetermined("initial PyMOL fit: fewer than three available C-alpha atoms")
+cmd.select_list("ref_fit", "ref", ref_indices, mode="index")
+cmd.select_list("mobile_fit", "mobile", mobile_indices, mode="index")
 ref_fit, mobile_fit = "ref_fit", "mobile_fit"
 if fit_residues is None:
     # Standalone use without a UniProt map: capture all sequence-aligned pairs before refinement.
@@ -336,10 +373,11 @@ if fit_residues is None:
     paired_indices = [dict(column) for column in cmd.get_raw_alignment("initial_pairs")]
     index_pairs = [(p["ref"], p["mobile"]) for p in paired_indices if "ref" in p and "mobile" in p]
     cmd.delete("initial_pairs")
-else:
-    if len(ref_indices) != len(mobile_indices):
-        raise ValueError("mismatched mapped C-alpha pair lists")
-    index_pairs = list(zip(ref_indices, mobile_indices))
+if len(index_pairs) < 3:
+    underdetermined("initial PyMOL fit: fewer than three matched C-alpha pairs")
+# Validate the retained subset using its original coordinates, before transformation or rounding.
+original_ref = {{a.index: a.coord for a in cmd.get_model(ref_fit, state=1).atom}}
+original_mobile = {{a.index: a.coord for a in cmd.get_model(mobile_fit, state=1).atom}}
 result = cmd.align(
     mobile_fit,
     ref_fit,
@@ -349,8 +387,10 @@ result = cmd.align(
 )
 ref_atoms = {{}}
 mobile_atoms = {{}}
-cmd.iterate("ref and chain {reference_chain_id} and polymer.protein and name CA", "ref_atoms[index]=(chain, resi, resn)", space={{"ref_atoms": ref_atoms}})
-cmd.iterate("mobile and chain {comparison_chain_id} and polymer.protein and name CA", "mobile_atoms[index]=(chain, resi, resn)", space={{"mobile_atoms": mobile_atoms}})
+cmd.iterate("ref and chain {reference_chain_id} and {protein_sel} and name CA and elem C", "ref_atoms[index]=(chain, resi, resn)", space={{"ref_atoms": ref_atoms}})
+cmd.iterate("mobile and chain {comparison_chain_id} and {protein_sel} and name CA and elem C", "mobile_atoms[index]=(chain, resi, resn)", space={{"mobile_atoms": mobile_atoms}})
+retained_ref_ca = []
+retained_mobile_ca = []
 pairs = []
 for column in cmd.get_raw_alignment("aln"):
     if len(column) != 2:
@@ -363,6 +403,8 @@ for column in cmd.get_raw_alignment("aln"):
     mobile_atom = mobile_atoms.get(atoms["mobile"])
     if ref_atom is None or mobile_atom is None:
         continue
+    retained_ref_ca.append(original_ref[atoms["ref"]])
+    retained_mobile_ca.append(original_mobile[atoms["mobile"]])
     pairs.append({{
         "reference_chain": ref_atom[0],
         "reference_residue_number": ref_atom[1],
@@ -377,6 +419,8 @@ mobile_xyz = {{a.index: a.coord for a in cmd.get_model(mobile_fit, state=1).atom
 squared = [sum((x - y) ** 2 for x, y in zip(ref_xyz[r], mobile_xyz[m])) for r, m in index_pairs]
 cmd.save({str(aligned_path)!r}, "mobile")
 metrics = {{
+    "retained_ref_ca": retained_ref_ca,
+    "retained_mobile_ca": retained_mobile_ca,
     "paired_ca_count": len(squared),
     "all_pair_rmsd": (sum(squared) / len(squared)) ** 0.5,
     "rmsd_after_refinement": result[0],

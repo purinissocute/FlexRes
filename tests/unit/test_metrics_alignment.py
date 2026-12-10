@@ -88,3 +88,21 @@ def test_biopython_backend_aligns_and_keeps_outlier_residue_for_reporting() -> N
     rows, _ = compare_residues(ref, aligned, result, {1, 2, 3, 4}, {})
     by_res = {row.reference.uniprot_residue_number: row for row in rows}
     assert by_res[4].ca_displacement_angstrom > 2.0
+
+
+@pytest.mark.parametrize("backend", [align_chain_kabsch, align_chain_biopython])
+@pytest.mark.parametrize("coords", [
+    [[0, 0, 0]], [[0, 0, 0], [1, 0, 0]], [[0, 0, 0], [1, 0, 0], [2, 0, 0]],
+])
+def test_chain_fit_rejects_insufficient_geometry(backend, coords):
+    from flexres.exceptions import UnderdeterminedAlignmentError
+    with pytest.raises(UnderdeterminedAlignmentError):
+        backend(chain(coords), chain(coords))
+
+
+def test_biopython_rejects_collinear_refinement():
+    from flexres.exceptions import UnderdeterminedAlignmentError
+    ref = chain([[i, 0, 0] for i in range(20)] + [[10, 1, 0]])
+    comp = chain([[i, 0, 0] for i in range(20)] + [[10, 12, 0]])
+    with pytest.raises(UnderdeterminedAlignmentError, match="refinement"):
+        align_chain_biopython(ref, comp)
