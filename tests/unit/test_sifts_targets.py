@@ -54,3 +54,37 @@ X 2 P1 104
     for _ in range(2):
         assert client.polymer_position_map("TEST", "A", "P1") == {1: 100, 2: 104, 3: 109}
     client.session.get.assert_called_once()
+
+
+def test_updated_cif_retries_transient_failure(tmp_path):
+    from unittest.mock import Mock
+    import requests
+    from flexres.cache.manager import CacheManager
+
+    client = SIFTSClient(CacheManager(tmp_path))
+    data = b"""data_test
+_atom_site.auth_asym_id A
+_atom_site.label_seq_id 1
+_atom_site.pdbx_sifts_xref_db_acc P1
+_atom_site.pdbx_sifts_xref_db_num 30
+"""
+    client.session.get = Mock(side_effect=[requests.Timeout("temporary"), Mock(status_code=200, content=data)])
+    assert client.polymer_position_map("TEST", "A", "P1") == {1: 30}
+    assert client.session.get.call_count == 2
+
+
+def test_updated_cif_falls_back_on_not_found_and_exhaustion(tmp_path):
+    from unittest.mock import Mock
+    import requests
+    from flexres.cache.manager import CacheManager
+
+    client = SIFTSClient(CacheManager(tmp_path))
+    segment = {"chain_id": "A", "start": {"residue_number": 1}, "end": {"residue_number": 1},
+               "unp_start": 10, "unp_end": 10}
+    client.mappings = Mock(return_value={"test": {"UniProt": {"P1": {"mappings": [segment]}}}})
+    client.session.get = Mock(side_effect=requests.Timeout("temporary"))
+    assert client.polymer_position_map("TEST", "A", "P1") == {1: 10}
+    assert client.session.get.call_count == 3
+    client.session.get = Mock(return_value=Mock(status_code=404))
+    assert client.polymer_position_map("TEST", "A", "P1") == {1: 10}
+    client.session.get.assert_called_once()

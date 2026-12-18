@@ -20,7 +20,7 @@ except ModuleNotFoundError:  # pragma: no cover - simple fallback for minimal en
     def wait_exponential(multiplier: float = 1, min: float = 1, max: float = 8) -> tuple[float, float, float]:
         return (multiplier, min, max)
 
-    def retry(stop: int = 3, wait: tuple[float, float, float] = (1, 1, 8)) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    def retry(stop: int = 3, wait: tuple[float, float, float] = (1, 1, 8), *, reraise: bool = True) -> Callable[[Callable[P, R]], Callable[P, R]]:
         def decorator(func: Callable[P, R]) -> Callable[P, R]:
             @functools.wraps(func)
             def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:

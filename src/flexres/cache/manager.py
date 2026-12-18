@@ -41,15 +41,25 @@ class CacheManager:
     @staticmethod
     def atomic_write_bytes(path: Path, content: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-            handle.write(content)
-            temp = Path(handle.name)
-        temp.replace(path)
+        handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        temp = Path(handle.name)
+        try:
+            with handle:
+                handle.write(content)
+            temp.replace(path)
+        except BaseException:
+            try:
+                temp.unlink()
+            except OSError:
+                pass
+            raise
 
     @staticmethod
     def atomic_write_json(path: Path, payload: Any) -> None:
         data = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
         CacheManager.atomic_write_bytes(path, data)
+
+    write_json = atomic_write_json
 
     @staticmethod
     def read_json(path: Path) -> Any:

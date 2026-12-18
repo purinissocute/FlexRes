@@ -57,3 +57,17 @@ def test_cache_atomic_json_roundtrip(tmp_path) -> None:
     cache.atomic_write_json(path, {"ok": True})
     assert cache.is_valid_file(path)
     assert cache.read_json(path) == {"ok": True}
+
+
+def test_atomic_write_removes_temp_file_on_replace_failure(tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+    import pytest
+
+    destination = tmp_path / "record.json"
+    destination.write_bytes(b"original")
+    monkeypatch.setattr(Path, "replace", Mock(side_effect=OSError("replace failed")))
+    with pytest.raises(OSError, match="replace failed"):
+        CacheManager.atomic_write_bytes(destination, b"replacement")
+    assert list(tmp_path.iterdir()) == [destination]
+    assert destination.read_bytes() == b"original"

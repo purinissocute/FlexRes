@@ -28,6 +28,14 @@ class SIFTSClient:
         response.raise_for_status()
         return response.json()
 
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8), reraise=True)
+    def _get_updated_mmcif(self, url: str) -> bytes | None:
+        response = self.session.get(url, timeout=self.timeout)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.content
+
     def mappings(self, pdb_id: str, force: bool = False) -> dict[str, Any]:
         pdb_id = pdb_id.lower()
         path = self.cache.mapping_path(pdb_id)
@@ -43,12 +51,8 @@ class SIFTSClient:
         if force or not self.cache.is_valid_file(cache_path):
             url = f"https://www.ebi.ac.uk/pdbe/entry-files/{pdb_id.lower()}_updated.cif"
             try:
-                response = self.session.get(url, timeout=self.timeout)
-                if response.status_code == 404:
-                    records = {}
-                else:
-                    response.raise_for_status()
-                    records = _sifts_residues(gemmi.cif.read_string(response.content).sole_block())
+                content = self._get_updated_mmcif(url)
+                records = {} if content is None else _sifts_residues(gemmi.cif.read_string(content).sole_block())
             except requests.RequestException as exc:
                 logging.getLogger("flexres").warning("Residue-level SIFTS unavailable for %s: %s", pdb_id, exc)
                 records = {}

@@ -111,7 +111,7 @@ def test_mmseqs_service_discovers_author_chains_and_caches(tmp_path, monkeypatch
     client = RCSBClient(CacheManager(tmp_path))
     post = Mock(return_value=Mock(status_code=200, json=lambda: {"result_set": [{"identifier": "1ABC_1"}]}))
     monkeypatch.setattr(client, "_post_json", post)
-    monkeypatch.setattr(client, "polymer_entity_metadata", lambda *args: {
+    monkeypatch.setattr(client, "polymer_entity_metadata", lambda *args, force=False: {
         "rcsb_polymer_entity_container_identifiers": {"asym_ids": ["X", "Y"], "auth_asym_ids": ["B", "C"]}})
     for _ in range(2):
         assert [t.chain_id for t in client.search_sequence("A" * 30)] == ["B", "C"]

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import logging
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
@@ -34,7 +36,7 @@ class RCSBClient:
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": USER_AGENT})
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8))
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8), reraise=True)
     def _get(self, url: str) -> requests.Response:
         response = self.session.get(url, timeout=self.timeout)
         response.raise_for_status()
@@ -65,9 +67,17 @@ class RCSBClient:
         pdb_id = validate_pdb_id(pdb_id)
         return self._get(f"{RCSB_DATA_API}/entry/{pdb_id}").json()
 
-    def polymer_entity_metadata(self, pdb_id: str, entity_id: str) -> dict[str, Any]:
+    def polymer_entity_metadata(self, pdb_id: str, entity_id: str, force: bool = False) -> dict[str, Any]:
         pdb_id = validate_pdb_id(pdb_id)
-        return self._get(f"{RCSB_DATA_API}/polymer_entity/{pdb_id}/{entity_id}").json()
+        entity_key = quote(entity_id, safe="")
+        path = self.cache.metadata / f"rcsb_polymer_entity_{pdb_id}_{entity_key}.json"
+        if not force and self.cache.is_valid_file(path):
+            return self.cache.read_json(path)
+        metadata = self._get(f"{RCSB_DATA_API}/polymer_entity/{pdb_id}/{entity_key}").json()
+        if not isinstance(metadata, dict):
+            raise ValueError("expected a JSON object for polymer entity metadata")
+        self.cache.write_json(path, metadata)
+        return metadata
 
     def search_sequence(self, sequence: str, force: bool = False) -> list[ComparisonTarget]:
         path = self.cache.searches / f"mmseqs_90_{sha256(sequence.encode()).hexdigest()}.json"
@@ -82,7 +92,7 @@ class RCSBClient:
             }
             response = self._post_json(RCSB_SEARCH_API, query)
             self.cache.atomic_write_json(path, {} if response.status_code == 204 else response.json())
-        return self._targets(self.cache.read_json(path))
+        return self._targets(self.cache.read_json(path), force=force)
 
     def search_uniprot(self, uniprot_id: str, force: bool = False) -> list[ComparisonTarget]:
         path = self.cache.search_path(uniprot_id)
@@ -105,16 +115,25 @@ class RCSBClient:
             response = self._post_json(RCSB_SEARCH_API, query)
             payload = {} if response.status_code == 204 else response.json()
             self.cache.atomic_write_json(path, payload)
-        return self._targets(payload)
+        return self._targets(payload, force=force)
 
-    def _targets(self, payload: dict) -> list[ComparisonTarget]:
+    def _targets(self, payload: dict[str, Any], force: bool = False) -> list[ComparisonTarget]:
         targets: list[ComparisonTarget] = []
+        seen = set()
         for row in payload.get("result_set", []):
             identifier = row.get("identifier", "")
             if "_" not in identifier:
                 continue
             pdb_id, entity_id = identifier.split("_", 1)
-            meta = self.polymer_entity_metadata(pdb_id, entity_id)
+            key = (pdb_id.upper(), entity_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                meta = self.polymer_entity_metadata(pdb_id, entity_id, force=force)
+            except (requests.RequestException, ValueError) as exc:
+                logging.getLogger("flexres").warning("Skipping RCSB polymer entity %s_%s: %s", pdb_id, entity_id, exc)
+                continue
             identifiers = meta.get("rcsb_polymer_entity_container_identifiers", {})
             accessions = sorted({ref["database_accession"]
                                  for ref in identifiers.get("reference_sequence_identifiers") or []
