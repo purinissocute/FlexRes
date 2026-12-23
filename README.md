@@ -85,6 +85,7 @@ FlexRes identifies the reference protein by **UniProt accession** and retrieves 
 
 - **Residue correspondence** follows PDBe residue-level SIFTS mappings. FlexRes uses ungapped polymer-label spans for older entries and sequence alignment to fill gaps between anchors. Ambiguous positions are excluded. Missing atoms are never imputed, and `skipped_residues.csv` records omitted residue measurements. [PDBe residue-level SIFTS mappings](https://www.ebi.ac.uk/pdbe/news/sifts-data-now-included-pdbe-mmcif-files)
 - **Mutations** relative to the canonical UniProt sequence are excluded by default. Pass `--include-mutations` to compare residues where both structures share the same substituted amino acid.
+- **Optional sequence discovery.** Use `--mmseqs-threshold 2` to search for additional experimental entries when at most two distinct PDB entries beyond the reference pass whole-chain alignment. The threshold is configurable. RCSB’s MMseqs2 search requires a reference sequence of at least 25 residues and uses a 90% local identity cutoff. Hits undergo the same accession, mapping, and alignment checks. [RCSB Search API](https://search.rcsb.org/)
 - **Multiple chains** within an experimental PDB entry are evaluated independently (model 1 only). By default (`--include-reference-entry`), other eligible chains in the reference PDB are included, while self-comparison is skipped. Pass `--exclude-reference-entry` to compare only against **other** PDB entries.
 
 ### 2. Pocket Selection (Pocket Mode)
@@ -129,24 +130,6 @@ flexres analyse --pdb 8C1D --chain A --all-residues --output results/8C1D_masked
 
 ---
 
-## Optional AlphaFold Fallback
-
-```bash
-flexres analyse --pdb 8C1D --chain A --all-residues --output results/8C1D_AF \
-  --alphafold-fallback --alphafold-threshold 2 --combined-ranking
-```
-
-When experimental structures are scarce, `--alphafold-fallback` supplements the ensemble in two stages.
-
-1. **Sequence discovery.** Count additional distinct experimental PDB entries with at least one chain passing whole-chain alignment and the global RMSD cutoff. Pocket selection and backbone masking do not affect this count. If the count is at or below `--alphafold-threshold` (default **2**), FlexRes queries RCSB’s MMseqs2 service for reference sequences of at least 25 residues, using a 90% local identity cutoff. Hits undergo the same accession, mapping, and alignment checks. [RCSB Search API](https://search.rcsb.org/)
-2. **AlphaFold DB retrieval.** If the count remains at or below the threshold, FlexRes queries AlphaFold DB for existing full-length **AF2 monomer** ModelCIFs. It excludes fragment predictions and performs no local inference. Automatic retrieval currently supports AF2 only. [AlphaFold DB downloads](https://alphafold.ebi.ac.uk/download) · [AlphaFold DB FAQ](https://alphafold.ebi.ac.uk/faq)
-
-Predicted models use the same alignment backend, global RMSD cutoff, and side-chain metric. Results are written separately to `predicted_residue_comparisons.csv` with provider metadata and per-residue Cα pLDDT where available. The `--combined-ranking` option adds a merged, source-labelled ranking.
-
-> A predicted model is a single structural hypothesis. Model error, uncertain side-chain placement, and missing binding partners can all cause displacement. High pLDDT alone cannot establish experimentally validated flexibility.
-
----
-
 ## Outputs
 
 FlexRes reports measurements for interpreting residue variability. Use `--output-format` to select CSV, JSON, or both (default).
@@ -157,8 +140,6 @@ FlexRes reports measurements for interpreting residue variability. Use `--output
 | `residue_summary.csv` | Per-residue summary with one column per comparison PDB/chain plus mean, SD, maximum, and 90th percentile. Sorted by descending maximum side-chain RMSD. |
 | `residue_summary_masked.csv` | Filtered experimental ranking when `--backbone-mask-cutoff` is enabled. |
 | `backbone_rearranged_regions.csv` | Contiguous masked UniProt positions per chain and model when masking is enabled. |
-| `predicted_residue_comparisons.csv` | AF2 observations with provider metadata and pLDDT. Written when `--alphafold-fallback` is enabled, with headers only if there are no predicted observations. |
-| `combined_residue_comparisons.csv` | Merged experimental and predicted ranking when `--combined-ranking` is enabled. |
 | `sequence_reports.csv` | Per-chain sequence identity, coverage, and UniProt-numbered substitutions relative to the reference, independent of pocket selection and the global RMSD cutoff. |
 | `skipped_comparisons.csv` | Excluded chains and models with skip reasons. |
 | `skipped_residues.csv` | Omitted residue observations and missing-atom details. |

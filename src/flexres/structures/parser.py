@@ -176,16 +176,3 @@ def polymer_sequences(path: Path) -> dict[str, str]:
             if chains.setdefault(name, sequences[entity]) != sequences[entity]:
                 raise StructureParseError(f"ambiguous protein sequence for chain {name}")
     return chains
-
-
-def af2_chain_plddt(path: Path, chain_id: str, model_number: int) -> dict[int, float]:
-    """Read explicitly supplied AF2 CA confidence values by polymer position."""
-    block = gemmi.cif.read(str(path)).sole_block()
-    result = {}
-    for chain, model, atom, position, score in block.find("_atom_site.", [
-        "auth_asym_id", "pdbx_PDB_model_num", "label_atom_id", "label_seq_id", "B_iso_or_equiv",
-    ]):
-        if (gemmi.cif.as_string(chain) == chain_id and int(model) == model_number
-                and atom == "CA" and position not in {"?", "."} and score not in {"?", "."}):
-            result[int(position)] = float(score)
-    return result

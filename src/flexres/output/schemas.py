@@ -13,8 +13,7 @@ RESIDUE_COMPARISON_COLUMNS = [
     "ca_displacement_angstrom", "backbone_rmsd_angstrom", "side_chain_rmsd_angstrom", "in_reference_pocket",
     "distance_to_reference_ligand_angstrom", "comparison_release_date", "comparison_polymer_entity_id",
     "reference_sequence_coverage", "comparison_sequence_coverage", "sequence_identity", "alternate_location_used",
-    "structure_source", "prediction_confidence", "sequence_identical", "sequence_length",
-    "prediction_provider", "prediction_model_identifier",
+    "structure_source", "sequence_identical", "sequence_length",
     "backbone_masked", "backbone_mask_reason", "backbone_mask_cutoff_angstrom",
     "sidechain_rmsd_global_angstrom", "sidechain_rmsd_backbone_relative_angstrom", "paired_ca_count", "fit_ca_fraction",
 ]

@@ -4,7 +4,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from flexres.api.predictions import AlphaFoldDB, Prediction
 from flexres.api.rcsb import RCSBClient
 from flexres.api.sifts import SIFTSClient
 from flexres.api.uniprot import UniProtClient
@@ -33,30 +32,14 @@ def structure(path, sequence="AAAAAA", chains=("A",), models=1, observed=5):
     return path
 
 
-def test_afdb_cache_and_missing(tmp_path, monkeypatch):
-    record = dict(toolUsed="AlphaFold Monomer v2.0 pipeline", uniprotAccession="P1",
-                  cifUrl="https://example.org/file.cif", sequenceStart=1, sequenceEnd=6,
-                  latestVersion=6, modelEntityId="AF-P1-F1")
-    get = Mock(side_effect=[Mock(status_code=200, json=lambda: [record, dict(record, toolUsed="other")]),
-                            Mock(content=b"data_model"), Mock(status_code=404)])
-    monkeypatch.setattr("flexres.api.predictions.requests.get", get)
-    db = AlphaFoldDB(CacheManager(tmp_path))
-    hit, = db.discover("P1", False)
-    assert db.discover("P1", False) == [hit]
-    assert db.retrieve(hit, False).read_bytes() == b"data_model"
-    assert db.retrieve(hit, False).exists()
-    assert db.discover("P2", False) == []
-    assert get.call_count == 3
-
-
 @pytest.mark.parametrize("entries", [0, 1, 2, 3])
-def test_fallback_pipeline(entries, tmp_path, monkeypatch):
+def test_experimental_entries_and_chains(entries, tmp_path, monkeypatch):
     cache = CacheManager(tmp_path / "cache")
     ref = structure(cache.structure_path("REF1"))
     targets = []
     for n in range(entries):
         pdb = f"EXP{n}"
-        structure(cache.structure_path(pdb), sequence="AAVAAA", chains=("A", "B"))
+        structure(cache.structure_path(pdb), sequence="AAVAAA", chains=("A", "B"), models=2)
         targets.extend(ComparisonTarget(pdb_id=pdb, chain_id=c) for c in ("A", "B"))
     for pdb, sequence in [("CHIM", "AAAAAV"), ("OTHR", "AAAAA")]:
         structure(cache.structure_path(pdb), sequence)
@@ -66,45 +49,19 @@ def test_fallback_pipeline(entries, tmp_path, monkeypatch):
     monkeypatch.setattr(SIFTSClient, "polymer_position_map",
                         lambda *a, **kw: {i: i for i in range(1, 7)})
     monkeypatch.setattr(UniProtClient, "canonical_sequence", lambda *a, **kw: "AAAAAA")
-    hit = Prediction("AF-P1-F1-v6", "alphafold2", "AlphaFold DB", "", 1, 6)
-    fragment = Prediction("fragment", "alphafold2", "AlphaFold DB", "", 2, 6)
-    discover = Mock(return_value=[hit, fragment])
-    monkeypatch.setattr(AlphaFoldDB, "discover", discover)
-    predicted = structure(tmp_path / "prediction.cif", chains=("A", "B"), models=2)
-    monkeypatch.setattr(AlphaFoldDB, "retrieve", lambda *a: predicted)
-    backend = "pymol" if entries == 0 and shutil.which("pymol") else "kabsch"
     result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root,
-                          output_dir=tmp_path, all_residues=True, alignment_backend=backend,
-                          alphafold_fallback=True, combined_ranking=True))
+                          output_dir=tmp_path, all_residues=True, alignment_backend="kabsch"))
     assert ref.exists()
-    assert result["fallback_activated"] == (entries <= 2)
-    assert discover.call_count == int(entries <= 2)
     assert result["comparison_summary"]["eligible_additional_experimental_entries"] == entries
     exp = result["residue_comparisons"]
     assert len(exp) == entries * 2 * 4
     assert all(r["structure_source"] == "experimental" for r in exp)
     for report in result["sequence_reports"]:
-        if report["structure_source"] == "experimental":
-            assert report["mutated_positions"] == ["A3V"]
-            assert report["sequence_identity"] == pytest.approx(5/6)
+        assert report["structure_source"] == "experimental"
+        assert report["model"] == 1
+        assert report["mutated_positions"] == ["A3V"]
+        assert report["sequence_identity"] == pytest.approx(5/6)
     assert all(row["uniprot_residue_number"] != 3 for row in exp)
-    rows = result["predicted_residue_comparisons"]
-    assert len(rows) == (20 if entries <= 2 else 0), result["skipped_comparisons"]
-    for row in rows:
-        assert row["structure_source"] == "alphafold2"
-        assert row["prediction_provider"] == hit.provider
-        assert row["prediction_model_identifier"] == hit.identifier
-        assert row["prediction_confidence"] == 89
-        assert row["sequence_identical"] and row["sequence_length"] == 6
-        assert row["side_chain_rmsd_angstrom"] == pytest.approx(0, abs=0.001)
-    if rows:
-        assert {(r["comparison_model"], r["comparison_chain"]) for r in rows} == {
-            (1, "A"), (1, "B"), (2, "A"), (2, "B")}
-    with (tmp_path / "combined_residue_comparisons.csv").open() as f:
-        combined = list(csv.DictReader(f))
-    assert len(combined) == len(rows) + len(exp)
-    assert [r["structure_source"] for r in combined] == [
-        r["structure_source"] for r in result["combined_residue_comparisons"]]
 
 
 def test_mmseqs_service_discovers_author_chains_and_caches(tmp_path, monkeypatch):
@@ -134,7 +91,7 @@ def test_modelcif_numbered_sequence(tmp_path):
     assert polymer_sequences(path) == {}
 
 
-def test_mmseqs_hits_are_verified_before_prediction_threshold(tmp_path, monkeypatch):
+def test_mmseqs_hits_are_verified(tmp_path, monkeypatch):
     cache = CacheManager(tmp_path / "cache")
     sequence = "A" * 30
     for pdb, seq in [("REF1", sequence), ("HIT1", sequence), ("HIT2", sequence[:-1] + "V")]:
@@ -146,12 +103,9 @@ def test_mmseqs_hits_are_verified_before_prediction_threshold(tmp_path, monkeypa
     monkeypatch.setattr(SIFTSClient, "polymer_position_map",
                         lambda *a, **kw: {i: i for i in range(1, 6)})
     monkeypatch.setattr(UniProtClient, "canonical_sequence", lambda *a, **kw: sequence)
-    discover = Mock()
-    monkeypatch.setattr(AlphaFoldDB, "discover", discover)
     result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root,
                           output_dir=tmp_path, all_residues=True, alignment_backend="kabsch",
-                          alphafold_fallback=True, alphafold_threshold=0))
-    discover.assert_not_called()
+                          mmseqs_threshold=0))
     assert {r["comparison_pdb_id"] for r in result["residue_comparisons"]} == {"HIT1", "HIT2"}
     assert result["comparison_summary"]["eligible_additional_experimental_entries"] == 2
     variant = next(r for r in result["sequence_reports"] if r["pdb_id"] == "HIT2")
@@ -159,7 +113,7 @@ def test_mmseqs_hits_are_verified_before_prediction_threshold(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("backend", ["pymol", "biopython", "kabsch"])
-def test_truncated_reference_maps_variant_and_prediction_by_position(tmp_path, monkeypatch, backend):
+def test_truncated_reference_maps_variant_by_position(tmp_path, monkeypatch, backend):
     if backend == "pymol" and not shutil.which("pymol"):
         pytest.skip("PyMOL executable unavailable")
     cache = CacheManager(tmp_path / "cache")
@@ -181,18 +135,13 @@ def test_truncated_reference_maps_variant_and_prediction_by_position(tmp_path, m
     monkeypatch.setattr(SIFTSClient, "chain_uniprot_accessions", lambda *a, **kw: {"P1"})
     monkeypatch.setattr(SIFTSClient, "polymer_position_map", lambda *a, **kw: {1: 1, 5: 5})
     monkeypatch.setattr(UniProtClient, "canonical_sequence", lambda *a, **kw: "AAAAAA")
-    prediction = structure(tmp_path / "pred.cif")
-    monkeypatch.setattr(AlphaFoldDB, "discover", lambda *a: [Prediction("AF-P1", "alphafold2", "AFDB", "", 1, 6)])
-    monkeypatch.setattr(AlphaFoldDB, "retrieve", lambda *a: prediction)
     result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root,
-        output_dir=tmp_path, all_residues=True, alignment_backend=backend, exclude_mutations=False,
-        alphafold_fallback=True))
+        output_dir=tmp_path, all_residues=True, alignment_backend=backend, exclude_mutations=False))
     assert result["comparison_summary"]["eligible_additional_experimental_entries"] == 1
     exp = result["residue_comparisons"]
     assert {r["uniprot_residue_number"] for r in exp} == {1, 2, 4, 5}
     assert all(r["comparison_residue_number"] == r["uniprot_residue_number"] + 100 for r in exp)
     assert all(r["aligned_ca_count"] == 4 for r in exp)
-    assert len(result["predicted_residue_comparisons"]) == 5
     assert any(r["reason"] == "comparison_sequence_mismatch_mutation" and r["uniprot_residue_number"] == 3
                for r in result["skipped_residues"])
 
@@ -264,9 +213,8 @@ def test_reference_entry_from_both_searches(tmp_path, monkeypatch, include):
     monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: [
         ComparisonTarget(pdb_id="REF1", chain_id="B"), ComparisonTarget(pdb_id="EXP1", chain_id="A")])
     monkeypatch.setattr(RCSBClient, "search_sequence", lambda *a, **kw: [ComparisonTarget(pdb_id="REF1", chain_id="C")])
-    monkeypatch.setattr(AlphaFoldDB, "discover", lambda *a: [])
     result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root, output_dir=tmp_path,
-        all_residues=True, alignment_backend="kabsch", alphafold_fallback=True, include_reference_entry=include))
+        all_residues=True, alignment_backend="kabsch", mmseqs_threshold=2, include_reference_entry=include))
     ids = {(r["comparison_pdb_id"], r["comparison_chain"]) for r in result["residue_comparisons"]}
     expected = {("EXP1", "A")}
     if include:
@@ -311,7 +259,7 @@ def test_cutoff_uses_all_pairs_after_final_fit(tmp_path, monkeypatch, backend):
     assert any(s["reason"] == "poor_global_alignment" for s in result["skipped_comparisons"])
 
 
-def test_failed_alignments_do_not_suppress_predictions(tmp_path, monkeypatch):
+def test_failed_alignments_excluded_from_eligible_entries(tmp_path, monkeypatch):
     cache = CacheManager(tmp_path / "cache")
     for pdb in ("REF1", "GOOD", "POOR", "TINY"):
         path = structure(cache.structure_path(pdb), observed=2 if pdb == "TINY" else 5)
@@ -327,13 +275,9 @@ def test_failed_alignments_do_not_suppress_predictions(tmp_path, monkeypatch):
     mock_chain_mapping(monkeypatch, "AAAAAA")
     monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: [
         ComparisonTarget(pdb_id=p, chain_id="A") for p in ("POOR", "GOOD", "TINY")])
-    discover = Mock(return_value=[])
-    monkeypatch.setattr(AlphaFoldDB, "discover", discover)
     result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", cache_dir=cache.root, output_dir=tmp_path,
-        all_residues=True, alignment_backend="kabsch", alphafold_fallback=True, alphafold_threshold=1))
+        all_residues=True, alignment_backend="kabsch"))
     assert result["comparison_summary"]["eligible_additional_experimental_entries"] == 1
-    assert result["fallback_activated"]
-    discover.assert_called_once()
     reasons = {s["pdb_id"]: s["reason"] for s in result["skipped_comparisons"]}
     assert reasons["POOR"] == "poor_global_alignment"
     assert reasons["TINY"] == "underdetermined_alignment"
