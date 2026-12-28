@@ -49,3 +49,24 @@ def test_finite_nonnegative_distances(monkeypatch, tmp_path, field, value):
         assert result.exit_code == 2 and not calls
         with pytest.raises(ValidationError):
             AnalysisSettings(**kwargs, **{field: float(value)})
+
+
+@pytest.mark.parametrize("options,error", [
+    (["--alignment-scope", "PoCkEt", "--all-residues"], "pocket alignment requires"),
+    (["--alignment-radius", "8", "--ligand", "ATP"], "requires --alignment-scope pocket"),
+    (["--alignment-scope", "pocket", "--alignment-radius", "0", "--ligand", "ATP"], "greater than zero"),
+    (["--alignment-scope", "pocket", "--alignment-radius", "nan", "--ligand", "ATP"], "finite"),
+    (["--alignment-scope", "PoCkEt", "--ligand", "ATP"], None),
+])
+def test_alignment_scope_validation(tmp_path, monkeypatch, options, error):
+    from typer.testing import CliRunner
+    from flexres import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "run_analysis", calls.append)
+    result = CliRunner().invoke(cli.app, ["analyse", "--pdb", "1ABC", "--chain", "A",
+                                          "--output", str(tmp_path), *options])
+    if error:
+        assert result.exit_code == 2 and error in result.output, result.output
+    else:
+        assert result.exit_code == 0 and calls[0].alignment_scope == "pocket"

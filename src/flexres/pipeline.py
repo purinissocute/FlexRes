@@ -9,6 +9,7 @@ from pathlib import Path
 
 from flexres.analysis.alignment import align_chain_biopython, align_chain_kabsch, align_chain_pymol, mapped_fit_residues
 from flexres.analysis.comparisons import compare_residues
+from flexres.analysis.pocket_alignment import align_pocket_backbone
 from flexres.analysis.pocket import detect_pocket_residues
 from flexres.analysis.regions import backbone_regions, REGION_COLUMNS
 from flexres.analysis.summaries import summarize_residue_comparisons
@@ -48,6 +49,16 @@ def run_analysis(settings: AnalysisSettings) -> dict:
         raise FlexresError("local input requires --uniprot or --pdb")
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     _configure_logging(settings.output_dir / "flexres.log", settings.log_level)
+    if settings.alignment_scope == "pocket":
+        if settings.all_residues:
+            raise FlexresError("pocket alignment requires a ligand pocket")
+        if settings.alignment_radius is None:
+            settings = settings.model_copy(update={"alignment_radius": settings.pocket_radius})
+        LOGGER.info("alignment_scope=pocket alignment_radius=%s angstrom", settings.alignment_radius)
+    else:
+        if settings.alignment_radius is not None:
+            raise FlexresError("--alignment-radius requires --alignment-scope pocket")
+        LOGGER.info("alignment_scope=global")
     cache = CacheManager(settings.cache_dir)
     if settings.cache_dir is None:
         settings.cache_dir = cache.root
@@ -90,6 +101,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     if not reference.residues:
         raise FlexresError("reference has no reliably mapped protein coordinates")
 
+    alignment_positions = None
     if settings.all_residues:
         pocket_distances: dict[int, float] = {}
         residue_numbers = set(reference.residues)
@@ -103,7 +115,12 @@ def run_analysis(settings: AnalysisSettings) -> dict:
             raise FlexresError("pocket mode requires --ligand or complete ligand options")
         pocket_distances = detect_pocket_residues(reference, ligand_atoms, settings.pocket_radius)
         residue_numbers = set(pocket_distances)
+        if settings.alignment_scope == "pocket":
+            alignment_positions = (set(pocket_distances) if settings.alignment_radius == settings.pocket_radius
+                                   else set(detect_pocket_residues(reference, ligand_atoms, settings.alignment_radius)))
     reference_mismatch_residues = {resno for resno, _ in reference_mismatches}
+    if alignment_positions is not None:
+        alignment_positions -= reference_mismatch_residues
     if reference_mismatch_residues:
         residue_numbers -= reference_mismatch_residues
 
@@ -136,7 +153,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     def collect_experimental(batch: list[ComparisonTarget]) -> None:
         with ThreadPoolExecutor(max_workers=max(1, settings.max_workers)) as executor:
             futures = {
-                executor.submit(_analyse_target, settings, cache.root, target, reference, uniprot_id, canonical_sequence, residue_numbers, pocket_distances, ref_sequence, ref_letters): target
+                executor.submit(_analyse_target, settings, cache.root, target, reference, uniprot_id, canonical_sequence, residue_numbers, pocket_distances, ref_sequence, ref_letters, alignment_positions): target
                 for target in batch
             }
             for future in as_completed(futures):
@@ -253,6 +270,7 @@ def _analyse_target(
     pocket_distances: dict[int, float],
     ref_sequence: str | None,
     ref_letters: dict[int, str],
+    alignment_positions: set[int] | None = None,
 ) -> dict:
     cache = CacheManager(cache_root)
     rcsb = RCSBClient(cache)
@@ -301,7 +319,7 @@ def _analyse_target(
         }
         report["model"] = model_id
         reports.append(report)
-        if not shared or not comp.residues:
+        if alignment_positions is None and (not shared or not comp.residues):
             raise ValueError("no reliably mapped protein residues in common")
         mutated_residues = differences.copy()
         if settings.exclude_mutations:
@@ -318,7 +336,10 @@ def _analyse_target(
             "release_date": target.release_date,
         }
         comp = comp.model_copy(update=metadata)
-        if settings.alignment_backend == "pymol":
+        if alignment_positions is not None:
+            aligned, alignment = align_pocket_backbone(reference, comp, alignment_positions - mutated_residues.keys(),
+                                                      settings.alignment_backend, settings.pymol_executable)
+        elif settings.alignment_backend == "pymol":
             aligned, alignment = align_chain_pymol(
                 ref_path_for_worker(settings, cache_root),
                 path,
@@ -365,6 +386,8 @@ def _analyse_target(
         skipped_residues.extend(skips)
         alignments.append({"pdb_id": target.pdb_id, "chain": target.chain_id, "model": model_id, **alignment.model_dump(), **provenance})
     except AlignmentError as exc:
+        if alignment_positions is not None:
+            LOGGER.warning("Skipping %s chain %s: pocket alignment: %s", target.pdb_id, target.chain_id, exc)
         reason = "underdetermined_alignment" if isinstance(exc, UnderdeterminedAlignmentError) else "alignment_failed"
         skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, model=model_id, chain=target.chain_id, stage="alignment", reason=reason, details=str(exc)))
     except Exception as exc:  # noqa: BLE001

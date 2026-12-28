@@ -389,3 +389,61 @@ def test_local_reference_ligand_and_exclusions(tmp_path, monkeypatch, extension,
     assert result["pocket"]["residues"] == [8, 9, 10, 11]
     assert {r["uniprot_residue_number"] for r in result["residue_comparisons"]} == {8, 9, 10, 11}
     assert "Selected ligand T4O chain Y residue 402" in (output / "flexres.log").read_text()
+
+
+@pytest.mark.parametrize("backend", ["kabsch", "biopython", "pymol"])
+def test_binding_site_fit_distal_shift_and_alignment_shell(tmp_path, monkeypatch, backend):
+    if backend == "pymol" and not shutil.which("pymol"):
+        pytest.skip("PyMOL executable unavailable")
+    sequence = "A" * 32
+    cache = CacheManager(tmp_path / "cache")
+    anchors = [(2, 0, 1), (-2, 1, 0), (0, 2, -1), (1, -2, 1), (-2, -1, -1),
+               (6, 0, 0), (0, 6, 0), (0, 0, 7)]
+    for pdb in ("REF1", "HING", "TINY"):
+        path = structure(cache.structure_path(pdb), sequence, observed=4 if pdb == "TINY" else 32)
+        lines = []
+        for line in path.read_text().splitlines():
+            fields = line.split()
+            if line.startswith("ATOM"):
+                pos = int(fields[8])
+                x, y, z = anchors[pos-1] if pos <= 8 else (pos + 10, pos % 4, pos % 5)
+                offsets = {"N": (0, 0, 0), "CA": (0.4, 0, 0), "C": (0.4, 0.6, 0),
+                           "O": (0.4, 0.6, 0.4), "CB": (0.3, 0.4, -0.6)}
+                dx, dy, dz = offsets[fields[3]]
+                x, y, z = x + dx, y + dy, z + dz
+                if pdb != "REF1":
+                    # One mobile shell residue plus a translated distal domain.
+                    x += 12 if pos >= 8 else 0
+                    x, y, z = -y + 3, x + 5, z - 2
+                fields[10:13] = map(str, (x, y, z))
+                line = " ".join(fields)
+            lines.append(line)
+        if pdb == "REF1":
+            lines.append("HETATM 999 C C1 . LIG Z 2 . ? 0 0 0 1 20 401 Z 1")
+        path.write_text("\n".join(lines) + "\n")
+    mock_chain_mapping(monkeypatch, sequence)
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *args, **kw: [
+        ComparisonTarget(pdb_id=pdb, chain_id="A") for pdb in ("HING", "TINY")])
+    settings = AnalysisSettings(pdb_id="REF1", chain_id="A", ligand="LIG", cache_dir=cache.root,
+        output_dir=tmp_path / "global", alignment_backend=backend, alignment_rmsd_cutoff=20)
+    whole = run_analysis(settings)
+    local = run_analysis(settings.model_copy(update={"alignment_scope": "pocket", "alignment_radius": 8.0,
+                                                      "output_dir": tmp_path / "pocket"}))
+    rows = local["residue_comparisons"]
+    assert {r["comparison_pdb_id"] for r in rows} == {"HING"}
+    assert {r["uniprot_residue_number"] for r in rows} == {1, 2, 3, 4, 5}
+    for metric in ("backbone_rmsd_angstrom", "side_chain_rmsd_angstrom"):
+        assert max(r[metric] for r in rows) < 0.002
+        assert min(r[metric] for r in whole["residue_comparisons"] if r["comparison_pdb_id"] == "HING") > 2
+    fit, = local["alignments"]
+    assert fit["aligned_atom_count_before_outlier_rejection"] == 32
+    assert fit["aligned_atom_count_after_outlier_rejection"] == 28
+    assert fit["alignment_cycles"] >= 1
+    log = (tmp_path / "pocket" / "flexres.log").read_text()
+    assert "Skipping TINY chain A" in log and "matched 4 pocket residues" in log
+    assert "alignment_scope=pocket alignment_radius=8" in log
+
+    if backend == "kabsch":
+        default = run_analysis(settings.model_copy(update={"alignment_scope": "pocket", "output_dir": tmp_path / "default"}))
+        assert default["settings"]["alignment_radius"] == 5
+        assert default["alignments"][0]["aligned_atom_count_before_outlier_rejection"] == 20

@@ -139,6 +139,8 @@ class AnalysisSettings(FlexresModel):
     cache_dir: Path | None = None
     force_redownload: bool = False
     max_workers: int = 4
+    alignment_scope: Literal["global", "pocket"] = "global"
+    alignment_radius: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     alignment_backend: Literal["kabsch", "pymol", "biopython"] = "pymol"
     pymol_executable: str = "pymol"
     backbone_mask_cutoff: float | None = Field(default=None, ge=0, allow_inf_nan=False)

@@ -49,6 +49,10 @@ def analyse(
     cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache directory."),
     force_redownload: bool = typer.Option(False, "--force-redownload", help="Ignore cached API responses and mmCIF files."),
     max_workers: int = typer.Option(4, "--max-workers", min=1),
+    alignment_scope: Literal["global", "pocket"] = typer.Option("global", "--alignment-scope", case_sensitive=False,
+        help="Fit the whole chain or the ligand pocket backbone."),
+    alignment_radius: float | None = typer.Option(None, "--alignment-radius", callback=_finite_distance,
+        help="Pocket fitting radius in angstroms (defaults to the scoring pocket radius)."),
     alignment_backend: Literal["pymol", "kabsch", "biopython"] = typer.Option("pymol", "--alignment-backend", help="Structural alignment backend."),
     pymol_executable: str = typer.Option("pymol", "--pymol-executable", help="PyMOL executable path when using --alignment-backend pymol."),
     alignment_rmsd_cutoff: float = typer.Option(3.0, "--alignment-rmsd-cutoff", min=0.0, callback=_finite_distance, help="Skip comparison chains with global C-alpha alignment RMSD above this value."),
@@ -64,6 +68,13 @@ def analyse(
     resume: bool = typer.Option(False, "--resume", help="Reserved for resumable runs."),
 ) -> None:
     """Run residue variability analysis."""
+    if alignment_scope == "pocket" and (all_residues or not (ligand or ligand_name)):
+        raise typer.BadParameter("pocket alignment requires pocket mode: --ligand or --ligand-name/--ligand-chain/--ligand-residue")
+    if alignment_radius is not None:
+        if alignment_scope != "pocket":
+            raise typer.BadParameter("--alignment-radius requires --alignment-scope pocket")
+        if alignment_radius <= 0:
+            raise typer.BadParameter("--alignment-radius must be greater than zero")
     ligand_complete = ligand_name is not None and ligand_chain is not None and ligand_residue is not None
     ligand_selected = any(value is not None for value in (ligand_name, ligand_chain, ligand_residue, ligand_insertion_code))
     if input_path and input_path.suffix.lower() not in {".pdb", ".cif", ".mmcif"}:
@@ -103,6 +114,8 @@ def analyse(
         force_redownload=force_redownload,
         max_workers=max_workers,
         alignment_backend=alignment_backend,
+        alignment_scope=alignment_scope,
+        alignment_radius=alignment_radius,
         pymol_executable=pymol_executable,
         backbone_mask_cutoff=backbone_mask_cutoff,
         backbone_relative_sidechain_rmsd=backbone_relative_sidechain_rmsd,
