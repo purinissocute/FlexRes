@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -13,10 +14,10 @@ from flexres.analysis.regions import backbone_regions, REGION_COLUMNS
 from flexres.analysis.summaries import summarize_residue_comparisons
 from flexres.api.rcsb import RCSBClient, validate_pdb_id
 from flexres.api.sifts import SIFTSClient
-from flexres.api.uniprot import UniProtClient
+from flexres.api.uniprot import UniProtClient, normalize_uniprot_accession
 from flexres.cache.manager import CacheManager
 from flexres.exceptions import AlignmentError, FlexresError, UnderdeterminedAlignmentError
-from flexres.mapping.reference import reference_uniprot, validate_reference_chain
+from flexres.mapping.reference import local_reference_mapping, reference_uniprot, validate_reference_chain
 from flexres.mapping.sequence import canonical_mismatch_positions, complete_position_map, mapped_letters
 from flexres.models import AnalysisSettings, ComparisonTarget, SkippedComparison, SkippedResidue
 from flexres.output.csv_writer import write_csv
@@ -36,7 +37,15 @@ LOGGER = logging.getLogger("flexres")
 
 
 def run_analysis(settings: AnalysisSettings) -> dict:
-    settings.pdb_id = validate_pdb_id(settings.pdb_id)
+    if settings.uniprot is not None:
+        settings.uniprot = normalize_uniprot_accession(settings.uniprot)
+        if not re.fullmatch(r"[A-Z0-9]+(?:-[0-9]+)?", settings.uniprot):
+            raise FlexresError("invalid --uniprot accession")
+    has_entry = settings.pdb_id != "LOCAL" or settings.input_path is None
+    if has_entry:
+        settings.pdb_id = validate_pdb_id(settings.pdb_id)
+    elif not settings.uniprot:
+        raise FlexresError("local input requires --uniprot or --pdb")
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     _configure_logging(settings.output_dir / "flexres.log", settings.log_level)
     cache = CacheManager(settings.cache_dir)
@@ -46,15 +55,27 @@ def run_analysis(settings: AnalysisSettings) -> dict:
     sifts = SIFTSClient(cache)
     uniprot = UniProtClient(cache)
 
-    LOGGER.info("Downloading reference %s", settings.pdb_id)
-    ref_path = rcsb.download_mmcif(settings.pdb_id, force=settings.force_redownload)
+    if settings.input_path:
+        ref_path = settings.input_path
+        LOGGER.info("Using local reference %s", ref_path)
+    else:
+        LOGGER.info("Downloading reference %s", settings.pdb_id)
+        ref_path = rcsb.download_mmcif(settings.pdb_id, force=settings.force_redownload)
     validate_reference_chain(ref_path, settings.pdb_id, settings.chain_id)
-    ref_sequence = polymer_sequences(ref_path).get(settings.chain_id)
-    uniprot_id = reference_uniprot(sifts, settings.pdb_id, settings.chain_id, force=settings.force_redownload)
+    if settings.input_path and settings.uniprot:
+        uniprot_id = settings.uniprot
+    else:
+        uniprot_id = reference_uniprot(sifts, settings.pdb_id, settings.chain_id, force=settings.force_redownload)
+        if settings.uniprot and settings.uniprot != uniprot_id:
+            raise FlexresError(f"--uniprot disagrees with the reference chain mapping to {uniprot_id}")
     canonical_sequence = uniprot.canonical_sequence(uniprot_id, force=settings.force_redownload)
-    ref_positions = complete_position_map(ref_sequence or "", canonical_sequence,
-        sifts.polymer_position_map(settings.pdb_id, settings.chain_id, uniprot_id, force=settings.force_redownload))
-    ref_map = author_position_map(read_structure(ref_path)[0][settings.chain_id], ref_positions, uniprot_id)
+    if settings.input_path:
+        ref_sequence, ref_positions, ref_map = local_reference_mapping(ref_path, settings.chain_id, uniprot_id, canonical_sequence)
+    else:
+        ref_sequence = polymer_sequences(ref_path).get(settings.chain_id)
+        ref_positions = complete_position_map(ref_sequence or "", canonical_sequence,
+            sifts.polymer_position_map(settings.pdb_id, settings.chain_id, uniprot_id, force=settings.force_redownload))
+        ref_map = author_position_map(read_structure(ref_path)[0][settings.chain_id], ref_positions, uniprot_id)
     reference = parse_chain_observation(ref_path, settings.pdb_id, settings.chain_id, uniprot_id, ref_map)
     ref_letters = mapped_letters(ref_sequence, ref_positions, reference)
     reference_mismatches: list[tuple[int, str]] = []
@@ -73,15 +94,13 @@ def run_analysis(settings: AnalysisSettings) -> dict:
         pocket_distances: dict[int, float] = {}
         residue_numbers = set(reference.residues)
     else:
-        if not (settings.ligand_name and settings.ligand_chain and settings.ligand_residue is not None):
-            raise FlexresError("pocket mode requires --ligand-name, --ligand-chain and --ligand-residue")
-        ligand_atoms = find_ligand_heavy_atoms(
-            ref_path,
-            settings.ligand_chain,
-            settings.ligand_name,
-            settings.ligand_residue,
-            settings.ligand_insertion_code,
-        )
+        if settings.ligand:
+            ligand_atoms = find_ligand_heavy_atoms(ref_path, settings.chain_id, settings.ligand, None)
+        elif settings.ligand_name and settings.ligand_chain and settings.ligand_residue is not None:
+            ligand_atoms = find_ligand_heavy_atoms(ref_path, settings.ligand_chain, settings.ligand_name,
+                                                 settings.ligand_residue, settings.ligand_insertion_code)
+        else:
+            raise FlexresError("pocket mode requires --ligand or complete ligand options")
         pocket_distances = detect_pocket_residues(reference, ligand_atoms, settings.pocket_radius)
         residue_numbers = set(pocket_distances)
     reference_mismatch_residues = {resno for resno, _ in reference_mismatches}
@@ -89,10 +108,12 @@ def run_analysis(settings: AnalysisSettings) -> dict:
         residue_numbers -= reference_mismatch_residues
 
     targets = rcsb.search_uniprot(uniprot_id, force=settings.force_redownload)
-    if settings.include_reference_entry:
+    if has_entry and settings.include_reference_entry:
         targets.append(ComparisonTarget(pdb_id=settings.pdb_id, chain_id=settings.chain_id))
-    excluded_entry = None if settings.include_reference_entry else settings.pdb_id
-    targets = _dedupe_targets(targets, excluded_entry)
+    excluded_entries = {validate_pdb_id(pdb) for pdb in settings.exclude_pdb}
+    if not settings.include_reference_entry:
+        excluded_entries.add(settings.pdb_id)
+    targets = _dedupe_targets(targets, excluded_entries)
 
     comparisons = []
     skipped_comparisons: list[SkippedComparison] = []
@@ -152,7 +173,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
             skipped_comparisons.append(SkippedComparison(
                 pdb_id=settings.pdb_id, stage="mmseqs2", reason="search_failed", details=str(exc)))
         else:
-            additional = [hit for hit in _dedupe_targets(hits, excluded_entry) if (hit.pdb_id, hit.chain_id) not in known]
+            additional = [hit for hit in _dedupe_targets(hits, excluded_entries) if (hit.pdb_id, hit.chain_id) not in known]
             collect_experimental(additional)
             targets.extend(additional)
 
@@ -351,12 +372,12 @@ def _analyse_target(
     return result
 
 
-def _dedupe_targets(targets: list[ComparisonTarget], excluded_entry: str | None = None) -> list[ComparisonTarget]:
+def _dedupe_targets(targets: list[ComparisonTarget], excluded_entries: set[str]) -> list[ComparisonTarget]:
     seen = set()
     result = []
     for target in sorted(targets, key=lambda t: (t.pdb_id, t.chain_id, t.entity_id or "")):
         key = (target.pdb_id.upper(), target.chain_id)
-        if key[0] == excluded_entry or key in seen:
+        if key[0] in excluded_entries or key in seen:
             continue
         seen.add(key)
         result.append(target)
@@ -364,7 +385,7 @@ def _dedupe_targets(targets: list[ComparisonTarget], excluded_entry: str | None 
 
 
 def ref_path_for_worker(settings: AnalysisSettings, cache_root: Path) -> Path:
-    return CacheManager(cache_root).structure_path(settings.pdb_id)
+    return settings.input_path or CacheManager(cache_root).structure_path(settings.pdb_id)
 
 
 def _configure_logging(path: Path, level: str) -> None:

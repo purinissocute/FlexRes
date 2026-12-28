@@ -42,6 +42,17 @@ flexres analyse \
   --output results/8C1D_A_pocket
 ```
 
+Local reference with a pocket selected by ligand name:
+
+```bash
+flexres analyse --input ./reference.pdb --uniprot P12931 --chain A \
+  --ligand T4O --pocket-radius 5 --exclude-pdb 2SRC,1Y57 --output results/local_pocket
+```
+
+Use the accession, chain and ligand name for your file. `--input` accepts PDB and mmCIF coordinates. Supply `--uniprot` directly or give the corresponding `--pdb` ID to resolve the accession through SIFTS. FlexRes aligns the local protein sequence to UniProt and compares reliably mapped positions. Comparison discovery still uses the experimental PDB ensemble.
+
+`--ligand` matches the residue name case-insensitively. If several copies exist in model 1, FlexRes chooses the copy with the shortest heavy-atom distance to the selected protein chain and records its chain and residue number in `flexres.log`. Use the explicit ligand selectors to choose a particular copy. Repeat `--exclude-pdb` or separate IDs with commas to omit entire comparison entries from both discovery routes.
+
 Whole-protein mode:
 
 ```bash
@@ -73,7 +84,7 @@ flexres analyse \
   --output results/8C1D_A_biopython
 ```
 
-Use `--all-residues` alone or select a ligand with `--ligand-name`, `--ligand-chain`, and `--ligand-residue`. Ligand selectors, including `--ligand-insertion-code`, require pocket mode. `--output-format` must include at least one of `csv` and `json`.
+Use `--all-residues` alone, select a ligand by name with `--ligand`, or specify its instance with `--ligand-name`, `--ligand-chain`, and `--ligand-residue`. Ligand selectors, including `--ligand-insertion-code`, require pocket mode. `--output-format` must include at least one of `csv` and `json`.
 
 ## Method
 

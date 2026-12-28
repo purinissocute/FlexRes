@@ -9,6 +9,7 @@ from typing import Literal
 import typer
 from rich.console import Console
 
+from flexres.api.rcsb import validate_pdb_id
 from flexres.exceptions import FlexresError
 from flexres.models import AnalysisSettings
 from flexres.pipeline import run_analysis
@@ -30,7 +31,12 @@ def main() -> None:
 
 @app.command()
 def analyse(
-    pdb: str = typer.Option(..., "--pdb", help="Reference PDB ID."),
+    pdb: str | None = typer.Option(None, "--pdb", help="Reference PDB ID."),
+    input_path: Path | None = typer.Option(None, "--input", exists=True, dir_okay=False, readable=True,
+        help="Local reference PDB or mmCIF coordinates."),
+    uniprot: str | None = typer.Option(None, "--uniprot", help="UniProt accession for the reference chain."),
+    ligand: str | None = typer.Option(None, "--ligand", help="Select the closest ligand with this residue name."),
+    exclude_pdb: list[str] | None = typer.Option(None, "--exclude-pdb", help="Comparison PDB IDs to skip (repeatable or comma-separated)."),
     chain: str = typer.Option(..., "--chain", help="Reference protein chain ID."),
     output: Path = typer.Option(..., "--output", help="Output directory."),
     all_residues: bool = typer.Option(False, "--all-residues", help="Analyse all comparable residues."),
@@ -60,7 +66,17 @@ def analyse(
     """Run residue variability analysis."""
     ligand_complete = ligand_name is not None and ligand_chain is not None and ligand_residue is not None
     ligand_selected = any(value is not None for value in (ligand_name, ligand_chain, ligand_residue, ligand_insertion_code))
-    if (all_residues and ligand_selected) or (not all_residues and not ligand_complete):
+    if input_path and input_path.suffix.lower() not in {".pdb", ".cif", ".mmcif"}:
+        raise typer.BadParameter("expected a .pdb, .cif or .mmcif file", param_hint="--input")
+    if not pdb and not (input_path and uniprot):
+        raise typer.BadParameter("supply --pdb or both --input and --uniprot")
+    try:
+        excluded = {validate_pdb_id(item.strip()) for group in exclude_pdb or [] for item in group.split(",")}
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--exclude-pdb") from exc
+    if ligand and ligand_selected:
+        raise typer.BadParameter("choose --ligand or the explicit ligand selectors")
+    if (all_residues and (ligand_selected or ligand)) or (not all_residues and not (ligand or ligand_complete)):
         raise typer.BadParameter("choose exactly one of --all-residues or complete ligand options")
     formats = {item.strip().lower() for item in output_format.split(",") if item.strip()}
     if not formats:
@@ -69,7 +85,11 @@ def analyse(
     if unknown:
         raise typer.BadParameter(f"unsupported output format(s): {', '.join(sorted(unknown))}")
     settings = AnalysisSettings(
-        pdb_id=pdb,
+        pdb_id=pdb or "LOCAL",
+        input_path=input_path,
+        uniprot=uniprot,
+        ligand=ligand,
+        exclude_pdb=excluded,
         chain_id=chain,
         output_dir=output,
         all_residues=all_residues,

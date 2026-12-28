@@ -122,7 +122,11 @@ class SkippedResidue(FlexresModel):
 
 
 class AnalysisSettings(FlexresModel):
-    pdb_id: str
+    pdb_id: str = "LOCAL"
+    input_path: Path | None = None
+    uniprot: str | None = None
+    ligand: str | None = None
+    exclude_pdb: set[str] = Field(default_factory=set)
     chain_id: str
     output_dir: Path
     all_residues: bool = False

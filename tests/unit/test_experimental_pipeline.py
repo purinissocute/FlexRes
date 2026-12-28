@@ -342,3 +342,50 @@ def test_pymol_missing_selection_keys_and_modified_polymer(tmp_path):
     tiny = structure(tmp_path / "tiny.cif", observed=2)
     with pytest.raises(UnderdeterminedAlignmentError):
         align_chain_pymol(tiny, tiny, "A", "A", read_structure)
+
+
+@pytest.mark.parametrize("extension,backend", [("pdb", "kabsch"), ("cif", "biopython"), ("pdb", "pymol")])
+def test_local_reference_ligand_and_exclusions(tmp_path, monkeypatch, extension, backend):
+    import json
+
+    import gemmi
+    from typer.testing import CliRunner
+    from flexres.cli import app
+
+    if backend == "pymol" and not shutil.which("pymol"):
+        pytest.skip("PyMOL executable unavailable")
+    cache = CacheManager(tmp_path / "cache")
+    sequence = "A" * 30
+    local = structure(tmp_path / "local.cif", sequence, observed=30)
+    with local.open("a") as stream:
+        # The far copy's hydrogen overlaps residue 1; only its carbon counts.
+        stream.write("HETATM 601 C C1 . T4O X 2 . ? 200 0 0 1 20 401 X 1\n")
+        stream.write("HETATM 602 H H1 . T4O X 2 . ? 3 1 1 1 20 401 X 1\n")
+        stream.write("HETATM 603 C C1 . T4O Y 3 . ? 30 0 1 1 20 402 Y 1\n")
+        stream.write("HETATM 604 H H1 . T4O Y 3 . ? 3 1 1 1 20 402 Y 1\n")
+    if extension == "pdb":
+        pdb = local.with_suffix(".pdb")
+        gemmi.read_structure(str(local)).write_pdb(str(pdb))
+        local = pdb
+
+    structure(cache.structure_path("GOOD"), sequence, observed=30)
+    def targets(ids):
+        return [ComparisonTarget(pdb_id=pdb, chain_id="A") for pdb in ids]
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: targets(["BAD1", "GOOD", "BAD2"]))
+    monkeypatch.setattr(RCSBClient, "search_sequence", lambda *a, **kw: targets(["BAD3", "BAD2"]))
+    calls = []
+    def download(self, pdb, **kwargs):
+        calls.append(pdb)
+        return self.cache.structure_path(pdb)
+    monkeypatch.setattr(RCSBClient, "download_mmcif", download)
+    mock_chain_mapping(monkeypatch, sequence)
+    output = tmp_path / "results"
+    run = CliRunner().invoke(app, ["analyse", "--input", str(local), "--uniprot", "P1",
+        "--chain", "A", "--ligand", "t4o", "--alignment-backend", backend, "--cache-dir", str(cache.root),
+        "--output", str(output), "--mmseqs-threshold", "2", "--exclude-pdb", "bad1,Bad2", "--exclude-pdb", "bad3"])
+    assert run.exit_code == 0, run.output
+    result = json.loads((output / "analysis.json").read_text())
+    assert calls == ["GOOD"]
+    assert result["pocket"]["residues"] == [8, 9, 10, 11]
+    assert {r["uniprot_residue_number"] for r in result["residue_comparisons"]} == {8, 9, 10, 11}
+    assert "Selected ligand T4O chain Y residue 402" in (output / "flexres.log").read_text()

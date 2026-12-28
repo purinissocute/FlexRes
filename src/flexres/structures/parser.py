@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import gemmi
+from scipy.spatial import cKDTree
 
 from flexres.exceptions import LigandNotFoundError, StructureParseError
 from flexres.models import AtomCoordinates, ChainObservation, ResidueKey, ResidueObservation
@@ -38,6 +40,14 @@ def author_position_map(chain, positions: dict[int, int], accession: str) -> dic
     }
 
 
+def protein_residue(residue) -> bool:
+    if not is_amino_acid(residue) or residue.entity_type in (gemmi.EntityType.NonPolymer, gemmi.EntityType.Water):
+        return False
+    # Coordinate-only PDBs can lack entity assignments.
+    return (residue.entity_type == gemmi.EntityType.Polymer or residue.het_flag != "H"
+            or residue.label_seq is not None or residue.name in {"MSE", "SEC", "PYL"})
+
+
 def parse_chain_observation(
     path: Path,
     pdb_id: str,
@@ -55,7 +65,7 @@ def parse_chain_observation(
         raise StructureParseError(f"chain {chain_id} in {pdb_id} is not a protein chain")
     residues: dict[int, ResidueObservation] = {}
     for residue in chain:
-        if not is_amino_acid(residue) or residue.entity_type in (gemmi.EntityType.NonPolymer, gemmi.EntityType.Water):
+        if not protein_residue(residue):
             continue
         pdb_resno, icode = residue_number_and_icode(residue)
         mapping = residue_map.get((pdb_resno, icode))
@@ -104,15 +114,21 @@ def find_ligand_heavy_atoms(
     path: Path,
     chain_id: str,
     ligand_name: str,
-    ligand_residue: int,
+    ligand_residue: int | None,
     insertion_code: str = "",
     model_id: int = 1,
 ) -> list[list[float]]:
     structure = read_structure(path)
     model = get_model(structure, model_id)
+    protein_atoms = []
     candidates: list[tuple[str, int, str, str, list[list[float]]]] = []
     for chain in model:
         for residue in chain:
+            if ligand_residue is None and protein_residue(residue):
+                if chain.name == chain_id:
+                    chosen, _ = choose_altloc_atoms(residue)
+                    protein_atoms.extend(coord_list(atom) for atom in chosen.values() if not is_hydrogen(atom))
+                continue
             name = str(getattr(residue, "name", "")).strip().upper()
             if residue.entity_type in (gemmi.EntityType.Polymer, gemmi.EntityType.Water) or residue.is_water():
                 continue
@@ -124,6 +140,16 @@ def find_ligand_heavy_atoms(
             chosen, _ = choose_altloc_atoms(list(residue))
             heavy = [coord_list(atom) for atom in chosen.values() if not is_hydrogen(atom)]
             candidates.append((name, resno, icode, getattr(chain, "name", ""), heavy))
+    if ligand_residue is None:
+        copies = [item for item in candidates if item[0] == ligand_name.upper() and item[4]]
+        if not copies or not protein_atoms:
+            raise LigandNotFoundError(f"cannot locate {ligand_name} with heavy atoms near protein chain {chain_id}")
+        tree = cKDTree(protein_atoms)
+        name, num, code, chain, atoms = min(copies, key=lambda item: (
+            tree.query(item[4])[0].min(), item[3], item[1], item[2]))
+        logging.getLogger("flexres").info("Selected ligand %s chain %s residue %d%s for protein chain %s",
+                                          name, chain, num, code, chain_id)
+        return atoms
     matches = [
         heavy
         for name, resno, icode, cid, heavy in candidates
