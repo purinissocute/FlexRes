@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class FlexresModel(BaseModel):
@@ -139,7 +139,7 @@ class AnalysisSettings(FlexresModel):
     cache_dir: Path | None = None
     force_redownload: bool = False
     max_workers: int = 4
-    alignment_scope: Literal["global", "pocket"] = "global"
+    alignment_scope: Literal["global", "pocket"] | None = None
     alignment_radius: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     alignment_backend: Literal["kabsch", "pymol", "biopython"] = "pymol"
     pymol_executable: str = "pymol"
@@ -148,9 +148,19 @@ class AnalysisSettings(FlexresModel):
     alignment_rmsd_cutoff: float = Field(default=3.0, ge=0, allow_inf_nan=False)
     output_formats: set[str] = Field(default_factory=lambda: {"csv", "json"})
     exclude_mutations: bool = True
+    include_homologs: bool = False
+    homolog_min_identity: float = Field(default=0.85, ge=0.3, le=1.0, allow_inf_nan=False)
     mmseqs_threshold: int | None = Field(default=None, ge=0)
     resume: bool = False
     log_level: str = "INFO"
+
+    @model_validator(mode="after")
+    def resolve_alignment_scope(self):
+        if self.alignment_scope is None:
+            self.alignment_scope = "global" if self.all_residues else "pocket"
+        if self.alignment_scope == "pocket" and self.alignment_radius is None:
+            self.alignment_radius = 8.0
+        return self
 
 
 class ComparisonTarget(FlexresModel):

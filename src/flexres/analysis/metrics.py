@@ -77,6 +77,7 @@ def backbone_relative_side_chain_rmsd(reference: ResidueObservation, comparison:
     mobile = {name: np.asarray(coord) @ rotation + translation
               for name, coord in comparison.side_chain_heavy_atoms.items()}
     try:
-        return side_chain_rmsd(reference.side_chain_heavy_atoms, mobile, reference.key.residue_name)
+        return side_chain_rmsd(reference.side_chain_heavy_atoms, mobile,
+                               reference.key.residue_name if reference.key.residue_name == comparison.key.residue_name else "")
     except ValueError:
         return None

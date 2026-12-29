@@ -53,7 +53,7 @@ def test_finite_nonnegative_distances(monkeypatch, tmp_path, field, value):
 
 @pytest.mark.parametrize("options,error", [
     (["--alignment-scope", "PoCkEt", "--all-residues"], "pocket alignment requires"),
-    (["--alignment-radius", "8", "--ligand", "ATP"], "requires --alignment-scope pocket"),
+    (["--alignment-scope", "global", "--alignment-radius", "8", "--ligand", "ATP"], "requires --alignment-scope pocket"),
     (["--alignment-scope", "pocket", "--alignment-radius", "0", "--ligand", "ATP"], "greater than zero"),
     (["--alignment-scope", "pocket", "--alignment-radius", "nan", "--ligand", "ATP"], "finite"),
     (["--alignment-scope", "PoCkEt", "--ligand", "ATP"], None),
@@ -70,3 +70,28 @@ def test_alignment_scope_validation(tmp_path, monkeypatch, options, error):
         assert result.exit_code == 2 and error in result.output, result.output
     else:
         assert result.exit_code == 0 and calls[0].alignment_scope == "pocket"
+
+
+@pytest.mark.parametrize("args,expected", [
+    (["--ligand", "ATP"], ("pocket", 8.0)),
+    (["--all-residues"], ("global", None)),
+    (["--ligand", "ATP", "--alignment-scope", "global"], ("global", None)),
+    (["--ligand", "ATP", "--alignment-radius", "9"], ("pocket", 9.0)),
+    (["--all-residues", "--alignment-radius", "9"], None),
+    (["--ligand", "ATP", "--homolog-min-identity", "0.85"], None),
+    (["--ligand", "ATP", "--include-homologs", "--homolog-min-identity", "nan"], None),
+    (["--ligand", "ATP", "--include-homologs", "--homolog-min-identity", "0.29"], None),
+    (["--ligand", "ATP", "--include-homologs", "--homolog-min-identity", "1.01"], None),
+])
+def test_mode_defaults_and_homolog_options(monkeypatch, tmp_path, args, expected):
+    from typer.testing import CliRunner
+    from flexres import cli
+
+    calls = []
+    monkeypatch.setattr(cli, "run_analysis", calls.append)
+    run = CliRunner().invoke(cli.app, ["analyse", "--pdb", "1ABC", "--chain", "A", "--output", str(tmp_path), *args])
+    if expected is None:
+        assert run.exit_code == 2 and not calls
+    else:
+        assert run.exit_code == 0, run.output
+        assert (calls[0].alignment_scope, calls[0].alignment_radius) == expected

@@ -53,7 +53,7 @@ def run_analysis(settings: AnalysisSettings) -> dict:
         if settings.all_residues:
             raise FlexresError("pocket alignment requires a ligand pocket")
         if settings.alignment_radius is None:
-            settings = settings.model_copy(update={"alignment_radius": settings.pocket_radius})
+            settings = settings.model_copy(update={"alignment_radius": 8.0})
         LOGGER.info("alignment_scope=pocket alignment_radius=%s angstrom", settings.alignment_radius)
     else:
         if settings.alignment_radius is not None:
@@ -180,12 +180,13 @@ def run_analysis(settings: AnalysisSettings) -> dict:
                 alignments.extend(result["alignments"])
 
     collect_experimental(targets)
-    if (settings.mmseqs_threshold is not None and len(eligible_entries) <= settings.mmseqs_threshold
-            and ref_sequence and len(ref_sequence) >= 25):
-        # Search hits are hints only. Apply the same mmCIF and SIFTS checks.
+    sparse_ensemble = settings.mmseqs_threshold is not None and len(eligible_entries) <= settings.mmseqs_threshold
+    if (settings.include_homologs or sparse_ensemble) and ref_sequence and len(ref_sequence) >= 25:
+        # Search hits still require local verification of residue correspondence.
         known = {(target.pdb_id, target.chain_id) for target in targets}
         try:
-            hits = rcsb.search_sequence(ref_sequence, force=settings.force_redownload)
+            hits = rcsb.search_sequence(ref_sequence, force=settings.force_redownload,
+                                        identity_cutoff=settings.homolog_min_identity if settings.include_homologs else 0.90)
         except Exception as exc:
             skipped_comparisons.append(SkippedComparison(
                 pdb_id=settings.pdb_id, stage="mmseqs2", reason="search_failed", details=str(exc)))
@@ -285,11 +286,17 @@ def _analyse_target(
         structure = read_structure(path)
         accessions = sifts.chain_uniprot_accessions(target.pdb_id, target.chain_id, force=settings.force_redownload)
         accessions = accessions | set(target.uniprot_accessions)
-        if accessions != {uniprot_id}:
+        homolog = accessions != {uniprot_id}
+        if homolog and not settings.include_homologs:
             skip = SkippedComparison(pdb_id=target.pdb_id, chain=target.chain_id, stage="mapping",
                                      reason="uniprot_accession_mismatch", details=", ".join(sorted(accessions)))
             return {"comparisons": [], "skipped_residues": [], "skipped_comparisons": [skip], "alignments": []}
-        anchors = sifts.polymer_position_map(target.pdb_id, target.chain_id, uniprot_id, force=settings.force_redownload)
+        if homolog:
+            LOGGER.info("Mapping homolog %s chain %s (accessions: %s) to %s", target.pdb_id, target.chain_id,
+                        ", ".join(sorted(accessions)) or "unknown", uniprot_id)
+            anchors = {}
+        else:
+            anchors = sifts.polymer_position_map(target.pdb_id, target.chain_id, uniprot_id, force=settings.force_redownload)
         positions = complete_position_map(sequence or "", canonical_sequence, anchors)
     except Exception as exc:  # noqa: BLE001
         return {"comparisons": [], "skipped_residues": [], "skipped_comparisons": [SkippedComparison(pdb_id=target.pdb_id, chain=target.chain_id, stage="download_parse", reason="parse_failed", details=str(exc))], "alignments": []}
@@ -309,19 +316,26 @@ def _analyse_target(
         shared = ref_letters.keys() & letters.keys()
         differences = {i: f"{ref_letters[i]}{i}{letters[i]}" for i in sorted(shared)
                        if ref_letters[i] != letters[i]}
+        structure_source = "experimental_homolog" if homolog else "experimental"
         report = {
             "pdb_id": target.pdb_id, "chain": target.chain_id,
             "sequence_identity": (len(shared) - len(differences)) / len(shared) if shared else None,
             "reference_sequence_coverage": len(shared) / len(ref_sequence) if ref_sequence else None,
             "comparison_sequence_coverage": len(shared) / len(sequence) if sequence else None,
             "mutated_positions": list(differences.values()),
-            "structure_source": "experimental",
+            "structure_source": structure_source,
         }
         report["model"] = model_id
         reports.append(report)
+        if homolog and (not shared or report["sequence_identity"] < settings.homolog_min_identity):
+            skipped_comparisons.append(SkippedComparison(pdb_id=target.pdb_id, chain=target.chain_id, model=model_id,
+                stage="sequence", reason="low_sequence_identity",
+                details=f"identity={report['sequence_identity']} over {len(shared)} mapped positions; minimum={settings.homolog_min_identity}"))
+            return result
         if alignment_positions is None and (not shared or not comp.residues):
             raise ValueError("no reliably mapped protein residues in common")
-        mutated_residues = differences.copy()
+        allow_substitutions = homolog and not settings.exclude_mutations
+        mutated_residues = {} if allow_substitutions else differences.copy()
         if settings.exclude_mutations:
             mutated_residues.update(canonical_mismatch_positions(comp, canonical_sequence, limit=len(canonical_sequence)))
         metadata = {
@@ -373,9 +387,10 @@ def _analyse_target(
         result["eligible"] = True
         rows, skips = compare_residues(reference, aligned, alignment, residue_numbers, pocket_distances,
                                        mutated_residues, mask_cutoff=settings.backbone_mask_cutoff,
-                                       local_rmsd=settings.backbone_relative_sidechain_rmsd)
+                                       local_rmsd=settings.backbone_relative_sidechain_rmsd,
+                                       allow_substitutions=allow_substitutions)
         provenance = {
-            "structure_source": "experimental",
+            "structure_source": structure_source,
             "sequence_identical": sequence == ref_sequence if sequence and ref_sequence else None,
             "sequence_length": len(sequence) if sequence else None,
         }

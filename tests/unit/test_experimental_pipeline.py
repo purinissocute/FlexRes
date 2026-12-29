@@ -425,7 +425,7 @@ def test_binding_site_fit_distal_shift_and_alignment_shell(tmp_path, monkeypatch
     monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *args, **kw: [
         ComparisonTarget(pdb_id=pdb, chain_id="A") for pdb in ("HING", "TINY")])
     settings = AnalysisSettings(pdb_id="REF1", chain_id="A", ligand="LIG", cache_dir=cache.root,
-        output_dir=tmp_path / "global", alignment_backend=backend, alignment_rmsd_cutoff=20)
+        output_dir=tmp_path / "global", alignment_scope="global", alignment_backend=backend, alignment_rmsd_cutoff=20)
     whole = run_analysis(settings)
     local = run_analysis(settings.model_copy(update={"alignment_scope": "pocket", "alignment_radius": 8.0,
                                                       "output_dir": tmp_path / "pocket"}))
@@ -445,5 +445,55 @@ def test_binding_site_fit_distal_shift_and_alignment_shell(tmp_path, monkeypatch
 
     if backend == "kabsch":
         default = run_analysis(settings.model_copy(update={"alignment_scope": "pocket", "output_dir": tmp_path / "default"}))
-        assert default["settings"]["alignment_radius"] == 5
-        assert default["alignments"][0]["aligned_atom_count_before_outlier_rejection"] == 20
+        assert default["settings"]["alignment_radius"] == 8
+        assert default["alignments"][0]["aligned_atom_count_before_outlier_rejection"] == 32
+
+
+@pytest.mark.parametrize("include,cutoff,mutations,reason", [
+    (False, 0.85, False, "uniprot_accession_mismatch"),
+    (True, 0.85, False, None),
+    (True, 0.85, True, None),
+    (True, 0.99, False, "low_sequence_identity"),
+])
+def test_cross_accession_pocket_comparisons(tmp_path, monkeypatch, include, cutoff, mutations, reason):
+    cache = CacheManager(tmp_path / "cache")
+    sequence = "VAVVAAVAAAVVAVVVAVAAAVVAVAAVVAAAVA"
+    ref = structure(cache.structure_path("REF1"), sequence, observed=len(sequence))
+    with ref.open("a") as f:
+        for index, x in enumerate((27, 30, 33, 36)):
+            f.write(f"HETATM {900+index} C C{index} . LIG Z 2 . ? {x} 1 1 1 20 401 Z 1\n")
+    # The homolog lacks the first three residues and substitutes reference position 10.
+    variant = sequence[3:9] + "V" + sequence[10:]
+    structure(cache.structure_path("HOMO"), variant, observed=len(variant))
+    mock_chain_mapping(monkeypatch, sequence)
+    monkeypatch.setattr(SIFTSClient, "chain_uniprot_accessions",
+                        lambda self, pdb, *args, **kw: {"P2"} if pdb == "HOMO" else {"P1"})
+    def anchors(self, pdb, *args, **kw):
+        assert pdb == "REF1"
+        return {i: i for i in range(1, len(sequence) + 1)}
+    monkeypatch.setattr(SIFTSClient, "polymer_position_map", anchors)
+    hit = ComparisonTarget(pdb_id="HOMO", chain_id="A")
+    monkeypatch.setattr(RCSBClient, "search_uniprot", lambda *a, **kw: [] if include else [hit])
+    search = Mock(return_value=[hit, hit, ComparisonTarget(pdb_id="OMIT", chain_id="A")])
+    monkeypatch.setattr(RCSBClient, "search_sequence", search)
+    result = run_analysis(AnalysisSettings(pdb_id="REF1", chain_id="A", ligand="LIG",
+        output_dir=tmp_path, cache_dir=cache.root, alignment_backend="kabsch", exclude_pdb={"OMIT"},
+        include_homologs=include, homolog_min_identity=cutoff, exclude_mutations=not mutations))
+    if include:
+        search.assert_called_once_with(sequence, force=False, identity_cutoff=cutoff)
+        report, = result["sequence_reports"]
+        assert report["structure_source"] == "experimental_homolog"
+        assert report["sequence_identity"] == pytest.approx(1 - 1 / len(variant))
+        assert report["mutated_positions"] == ["A10V"]
+    else:
+        search.assert_not_called()
+    if reason:
+        skip, = result["skipped_comparisons"]
+        assert skip["reason"] == reason
+        assert result["residue_comparisons"] == []
+    else:
+        rows = result["residue_comparisons"]
+        assert rows and all(r["structure_source"] == "experimental_homolog" for r in rows)
+        assert all(r["uniprot_residue_number"] == r["comparison_residue_number"] + 3 for r in rows)
+        assert (10 in {r["uniprot_residue_number"] for r in rows}) == mutations
+        assert "accessions: P2" in (tmp_path / "flexres.log").read_text()

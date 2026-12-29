@@ -40,3 +40,13 @@ def test_targets_continues_after_exhausted_http_retries(tmp_path, monkeypatch, c
     targets = client._targets({"result_set": [{"identifier": "1ABC_1"}, {"identifier": "1ABC_2"}]})
     assert [(t.entity_id, t.chain_id) for t in targets] == [("2", "A")]
     assert "1ABC_1" in caplog.text and "metadata timed out" in caplog.text
+
+
+def test_sequence_search_caches_by_identity(tmp_path):
+    client = RCSBClient(CacheManager(tmp_path))
+    client._post_json = Mock(return_value=Mock(status_code=204))
+    for cutoff in (0.9, 0.85, 0.9, 0.85):
+        assert client.search_sequence("V" * 30, identity_cutoff=cutoff) == []
+    cutoffs = [request.args[1]["query"]["parameters"]["identity_cutoff"]
+               for request in client._post_json.call_args_list]
+    assert cutoffs == [0.9, 0.85]

@@ -79,13 +79,16 @@ class RCSBClient:
         self.cache.write_json(path, metadata)
         return metadata
 
-    def search_sequence(self, sequence: str, force: bool = False) -> list[ComparisonTarget]:
-        path = self.cache.searches / f"mmseqs_90_{sha256(sequence.encode()).hexdigest()}.json"
+    def search_sequence(self, sequence: str, force: bool = False, *, identity_cutoff: float = 0.90) -> list[ComparisonTarget]:
+        if not 0.3 <= identity_cutoff <= 1.0:
+            raise ValueError("identity_cutoff must be between 0.3 and 1.0")
+        cache_cutoff = "90" if identity_cutoff == 0.9 else str(identity_cutoff)
+        path = self.cache.searches / f"mmseqs_{cache_cutoff}_{sha256(sequence.encode()).hexdigest()}.json"
         if force or not self.cache.is_valid_file(path):
             query = {
                 "query": {"type": "terminal", "service": "sequence", "parameters": {
                     "sequence_type": "protein", "value": sequence,
-                    "identity_cutoff": 0.9, "evalue_cutoff": 1,
+                    "identity_cutoff": identity_cutoff, "evalue_cutoff": 1,
                 }},
                 "return_type": "polymer_entity",
                 "request_options": {"return_all_hits": True, "results_content_type": ["experimental"]},

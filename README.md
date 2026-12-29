@@ -49,6 +49,18 @@ flexres analyse --input ./reference.pdb --uniprot P12931 --chain A \
   --ligand T4O --pocket-radius 5 --exclude-pdb 2SRC,1Y57 --output results/local_pocket
 ```
 
+Include cross-species orthologs/homologs (e.g. comparing rat BCKDK `9DI9` against human BCKDK entries such as `4E01` and `4E00`):
+
+```bash
+flexres analyse \
+  --pdb 9DI9 \
+  --chain A \
+  --ligand BT2 \
+  --include-homologs \
+  --homolog-min-identity 0.85 \
+  --output results/9DI9_with_homologs
+```
+
 Use the accession, chain and ligand name for your file. `--input` accepts PDB and mmCIF coordinates. Supply `--uniprot` directly or give the corresponding `--pdb` ID to resolve the accession through SIFTS. FlexRes aligns the local protein sequence to UniProt and compares reliably mapped positions. Comparison discovery still uses the experimental PDB ensemble.
 
 `--ligand` matches the residue name case-insensitively. If several copies exist in model 1, FlexRes chooses the copy with the shortest heavy-atom distance to the selected protein chain and records its chain and residue number in `flexres.log`. Use the explicit ligand selectors to choose a particular copy. Repeat `--exclude-pdb` or separate IDs with commas to omit entire comparison entries from both discovery routes.

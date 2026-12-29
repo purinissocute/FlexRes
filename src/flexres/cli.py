@@ -31,6 +31,7 @@ def main() -> None:
 
 @app.command()
 def analyse(
+    ctx: typer.Context,
     pdb: str | None = typer.Option(None, "--pdb", help="Reference PDB ID."),
     input_path: Path | None = typer.Option(None, "--input", exists=True, dir_okay=False, readable=True,
         help="Local reference PDB or mmCIF coordinates."),
@@ -49,10 +50,10 @@ def analyse(
     cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache directory."),
     force_redownload: bool = typer.Option(False, "--force-redownload", help="Ignore cached API responses and mmCIF files."),
     max_workers: int = typer.Option(4, "--max-workers", min=1),
-    alignment_scope: Literal["global", "pocket"] = typer.Option("global", "--alignment-scope", case_sensitive=False,
-        help="Fit the whole chain or the ligand pocket backbone."),
+    alignment_scope: Literal["global", "pocket"] | None = typer.Option(None, "--alignment-scope", case_sensitive=False,
+        help="Pocket mode defaults to pocket alignment at 8.0 Å; --all-residues defaults to global."),
     alignment_radius: float | None = typer.Option(None, "--alignment-radius", callback=_finite_distance,
-        help="Pocket fitting radius in angstroms (defaults to the scoring pocket radius)."),
+        help="Pocket alignment radius in angstroms (default 8.0 Å in pocket mode; unused with global alignment)."),
     alignment_backend: Literal["pymol", "kabsch", "biopython"] = typer.Option("pymol", "--alignment-backend", help="Structural alignment backend."),
     pymol_executable: str = typer.Option("pymol", "--pymol-executable", help="PyMOL executable path when using --alignment-backend pymol."),
     alignment_rmsd_cutoff: float = typer.Option(3.0, "--alignment-rmsd-cutoff", min=0.0, callback=_finite_distance, help="Skip comparison chains with global C-alpha alignment RMSD above this value."),
@@ -60,6 +61,10 @@ def analyse(
         help="Mask residue observations above this backbone RMSD (angstroms)."),
     backbone_relative_sidechain_rmsd: bool = typer.Option(False, "--backbone-relative-sidechain-rmsd",
         help="Also compute side-chain RMSD after fitting each residue's N, CA and C."),
+    include_homologs: bool = typer.Option(False, "--include-homologs/--no-include-homologs",
+        help="Include cross-species orthologs/homologs found via RCSB sequence search (mapped onto reference UniProt numbering)."),
+    homolog_min_identity: float = typer.Option(0.85, "--homolog-min-identity", min=0.3, max=1.0,
+        help="Minimum sequence identity (0.3–1.0) for RCSB MMseqs2 homolog search when --include-homologs is enabled."),
     mmseqs_threshold: int | None = typer.Option(None, "--mmseqs-threshold", min=0,
         help="Also search RCSB by sequence when at most this many additional experimental entries pass alignment."),
     output_format: str = typer.Option("csv,json", "--output-format", help="Comma-separated output formats: csv,json."),
@@ -68,6 +73,11 @@ def analyse(
     resume: bool = typer.Option(False, "--resume", help="Reserved for resumable runs."),
 ) -> None:
     """Run residue variability analysis."""
+    if not include_homologs and ctx.get_parameter_source("homolog_min_identity").name == "COMMANDLINE":
+        raise typer.BadParameter("--homolog-min-identity requires --include-homologs")
+    if not isfinite(homolog_min_identity):
+        raise typer.BadParameter("--homolog-min-identity must be finite")
+    alignment_scope = alignment_scope or ("global" if all_residues else "pocket")
     if alignment_scope == "pocket" and (all_residues or not (ligand or ligand_name)):
         raise typer.BadParameter("pocket alignment requires pocket mode: --ligand or --ligand-name/--ligand-chain/--ligand-residue")
     if alignment_radius is not None:
@@ -120,6 +130,8 @@ def analyse(
         backbone_mask_cutoff=backbone_mask_cutoff,
         backbone_relative_sidechain_rmsd=backbone_relative_sidechain_rmsd,
         mmseqs_threshold=mmseqs_threshold,
+        include_homologs=include_homologs,
+        homolog_min_identity=homolog_min_identity,
         alignment_rmsd_cutoff=alignment_rmsd_cutoff,
         output_formats=formats,
         exclude_mutations=exclude_mutations,

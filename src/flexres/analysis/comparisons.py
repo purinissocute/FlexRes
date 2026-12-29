@@ -15,6 +15,7 @@ def compare_residues(
     pocket_distances: dict[int, float],
     skipped_mutation_residues: dict[int, str] | None = None,
     *,
+    allow_substitutions: bool = False,
     mask_cutoff: float | None = None,
     local_rmsd: bool = False,
 ) -> tuple[list[ResidueComparison], list[SkippedResidue]]:
@@ -42,7 +43,7 @@ def compare_residues(
         if comp is None:
             skipped.append(_skip(reference, comparison, uniprot_resno, "residue_not_present_in_comparison", ref_resno=ref.key.residue_number))
             continue
-        if ref.key.residue_name != comp.key.residue_name:
+        if not allow_substitutions and ref.key.residue_name != comp.key.residue_name:
             skipped.append(_skip(reference, comparison, uniprot_resno, "comparison_sequence_mismatch_mutation",
                                  missing_comp=[comp.key.residue_name], ref_resno=ref.key.residue_number))
             continue
@@ -121,7 +122,8 @@ def _compare_residue(
             reason = "missing_side_chain_heavy_atoms"
         else:
             try:
-                global_sidechain = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms, ref.key.residue_name)
+                global_sidechain = side_chain_rmsd(ref.side_chain_heavy_atoms, comp.side_chain_heavy_atoms,
+                                                   ref.key.residue_name if ref.key.residue_name == comp.key.residue_name else "")
             except ValueError:
                 reason = "no_common_side_chain_heavy_atoms"
     skip = None
